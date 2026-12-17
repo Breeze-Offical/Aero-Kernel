@@ -81,6 +81,13 @@ jobs:
 
       - name: Build static BusyBox for initramfs
         run: |
+          for lib in libm.a libresolv.a; do
+            path="$(gcc -print-file-name="$lib")"
+            test -f "$path" || {
+              echo "Missing static dependency: $lib ($path)" >&2
+              exit 1
+            }
+          done
           mkdir -p "$RUNNER_TEMP/busybox"
           curl --fail --location --silent --show-error \
             https://busybox.net/downloads/busybox-1.37.0.tar.bz2 \
