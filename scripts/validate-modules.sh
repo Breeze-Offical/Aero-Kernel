@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+KERNEL_DIR="${1:?kernel source directory is required}"
+STAGING_DIR="${2:?module staging directory is required}"
+ARTIFACT_DIR="${3:?artifact directory is required}"
+
+KERNEL_RELEASE="$(make -s -C "$KERNEL_DIR" kernelrelease)"
+MODULE_DIR="$STAGING_DIR/lib/modules/$KERNEL_RELEASE"
+
+if [[ ! -d "$MODULE_DIR" ]]; then
+    echo "ERROR: module directory missing: $MODULE_DIR" >&2
+    exit 1
+fi
+
+mkdir -p "$ARTIFACT_DIR"
+
+for required in modules.dep modules.alias modules.symbols modules.dep.bin modules.order modules.builtin modules.builtin.modinfo; do
+    if [[ ! -f "$MODULE_DIR/$required" ]]; then
+        echo "ERROR: missing module dependency metadata: $required" >&2
+        exit 1
+    fi
+done
+
+MODULE_INVENTORY="$ARTIFACT_DIR/module-inventory.txt"
+find "$MODULE_DIR" -type f \( -name '*.ko' -o -name '*.ko.gz' -o -name '*.ko.xz' -o -name '*.ko.zst' \) \
+    -print0 \
+    | sort -z \
+    | while IFS= read -r -d '' module; do
+        sha="$(sha256sum "$module" | awk '{print $1}')"
+        printf '%s %s\n' "$sha" "${module#"$STAGING_DIR"/}"
+    done > "$MODULE_INVENTORY"
+
+FIRMWARE_INVENTORY="$ARTIFACT_DIR/firmware-required.txt"
+: > "$FIRMWARE_INVENTORY"
+
+while IFS= read -r -d '' module; do
+    names="$(modinfo -F firmware "$module" 2>/dev/null || true)"
+    if [[ -n "$names" ]]; then
+        while IFS= read -r name; do
+            [[ -n "$name" ]] && printf '%s\t%s\n' "$name" "${module#"$STAGING_DIR"/}" >> "$FIRMWARE_INVENTORY"
+        done <<< "$names"
+    fi
+done < <(find "$MODULE_DIR" -type f \( -name '*.ko' -o -name '*.ko.gz' -o -name '*.ko.xz' -o -name '*.ko.zst' \) -print0)
+
+sort -u -o "$FIRMWARE_INVENTORY" "$FIRMWARE_INVENTORY"
+
+printf 'kernel_release=%s\n' "$KERNEL_RELEASE" > "$ARTIFACT_DIR/module-validation.txt"
+printf 'module_count=%s\n' "$(wc -l < "$MODULE_INVENTORY")" >> "$ARTIFACT_DIR/module-validation.txt"
+printf 'firmware_reference_count=%s\n' "$(wc -l < "$FIRMWARE_INVENTORY")" >> "$ARTIFACT_DIR/module-validation.txt"
+printf 'module_directory=%s\n' "${MODULE_DIR#"$STAGING_DIR"/}" >> "$ARTIFACT_DIR/module-validation.txt"
+
+echo "Validated $KERNEL_RELEASE module metadata and inventoried $(wc -l < "$MODULE_INVENTORY") modules."
