@@ -8,11 +8,25 @@ ARTIFACT_DIR="${3:?artifact directory is required}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 KERNEL_RELEASE="$(make -s -C "$KERNEL_DIR" kernelrelease)"
 MODULE_DIR="$STAGING_DIR/lib/modules/$KERNEL_RELEASE"
+MODULE_ROOT="$STAGING_DIR/lib/modules"
 
 if [[ ! -d "$MODULE_DIR" ]]; then
     echo "ERROR: module directory missing: $MODULE_DIR" >&2
     exit 1
 fi
+
+if [[ ! -f "$KERNEL_DIR/.config" ]]; then
+    echo "ERROR: kernel configuration missing: $KERNEL_DIR/.config" >&2
+    exit 1
+fi
+
+for staged_release_dir in "$MODULE_ROOT"/*; do
+    [[ -d "$staged_release_dir" ]] || continue
+    if [[ "$(basename "$staged_release_dir")" != "$KERNEL_RELEASE" ]]; then
+        echo "ERROR: unexpected staged module release: $staged_release_dir (expected $KERNEL_RELEASE)" >&2
+        exit 1
+    fi
+done
 
 mkdir -p "$ARTIFACT_DIR"
 
@@ -23,7 +37,8 @@ for required in modules.dep modules.alias modules.symbols modules.dep.bin module
     fi
 done
 
-python3 "$SCRIPT_DIR/validate_module_dependencies.py" "$MODULE_DIR" 2>&1 \
+python3 "$SCRIPT_DIR/validate_module_dependencies.py" \
+    "$MODULE_DIR" "$KERNEL_RELEASE" 2>&1 \
     | tee "$ARTIFACT_DIR/module-dependency-validation.txt"
 
 MODULE_INVENTORY="$ARTIFACT_DIR/module-inventory.txt"
@@ -50,6 +65,12 @@ done < <(find "$MODULE_DIR" -type f \( -name '*.ko' -o -name '*.ko.gz' -o -name 
 sort -u -o "$FIRMWARE_INVENTORY" "$FIRMWARE_INVENTORY"
 
 printf 'kernel_release=%s\n' "$KERNEL_RELEASE" > "$ARTIFACT_DIR/module-validation.txt"
+printf 'kernel_source_commit=%s\n' \
+    "$(git -C "$KERNEL_DIR" rev-parse HEAD)" \
+    >> "$ARTIFACT_DIR/module-validation.txt"
+printf 'kernel_config_sha256=%s\n' \
+    "$(sha256sum "$KERNEL_DIR/.config" | awk '{print $1}')" \
+    >> "$ARTIFACT_DIR/module-validation.txt"
 printf 'module_count=%s\n' "$(wc -l < "$MODULE_INVENTORY")" >> "$ARTIFACT_DIR/module-validation.txt"
 printf 'firmware_reference_count=%s\n' "$(wc -l < "$FIRMWARE_INVENTORY")" >> "$ARTIFACT_DIR/module-validation.txt"
 printf 'module_directory=%s\n' "${MODULE_DIR#"$STAGING_DIR"/}" >> "$ARTIFACT_DIR/module-validation.txt"

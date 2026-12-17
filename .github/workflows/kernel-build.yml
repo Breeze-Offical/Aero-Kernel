@@ -15,6 +15,9 @@ jobs:
     name: Build x86_64 Kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      BUSYBOX_VERSION: 1.37.0
+      BUSYBOX_SHA256: 3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4
 
     steps:
       - name: Checkout KiT
@@ -72,8 +75,14 @@ jobs:
 
       - name: Install modules into staging directory
         run: |
+          MODULE_STAGING="$RUNNER_TEMP/kit-staging"
+          if [[ -e "$MODULE_STAGING" ]]; then
+            echo "ERROR: refusing to reuse module staging directory: $MODULE_STAGING" >&2
+            exit 1
+          fi
+          mkdir -p "$MODULE_STAGING"
           make -C kernel/source/linux \
-            INSTALL_MOD_PATH="$RUNNER_TEMP/kit-staging" \
+            INSTALL_MOD_PATH="$MODULE_STAGING" \
             modules_install
 
       - name: Validate staged modules
@@ -94,16 +103,20 @@ jobs:
           done
           mkdir -p "$RUNNER_TEMP/busybox"
           curl --fail --location --silent --show-error \
-            https://busybox.net/downloads/busybox-1.37.0.tar.bz2 \
+            "https://busybox.net/downloads/busybox-${BUSYBOX_VERSION}.tar.bz2" \
             --output "$RUNNER_TEMP/busybox.tar.bz2"
-          echo "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4  $RUNNER_TEMP/busybox.tar.bz2" \
+          echo "${BUSYBOX_SHA256}  $RUNNER_TEMP/busybox.tar.bz2" \
             | sha256sum --check
           tar -xjf "$RUNNER_TEMP/busybox.tar.bz2" \
             --strip-components=1 -C "$RUNNER_TEMP/busybox"
           patch --directory="$RUNNER_TEMP/busybox" -p1 \
             < busybox/patches/0001-tls-use-bounded-key-block-and-safe-wget-timeout.patch
-          cp configs/busybox-1.37.0.config "$RUNNER_TEMP/busybox/.config"
+          cp "configs/busybox-${BUSYBOX_VERSION}.config" \
+            "$RUNNER_TEMP/busybox/.config"
           yes '' | make -C "$RUNNER_TEMP/busybox" oldconfig
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+            --exclude=.git -cf - -C "$RUNNER_TEMP/busybox" . \
+            | gzip -n > "$RUNNER_TEMP/busybox-patched-source.tar.gz"
           make -C "$RUNNER_TEMP/busybox" -j"$(nproc)"
           test -x "$RUNNER_TEMP/busybox/busybox"
 
@@ -172,6 +185,19 @@ jobs:
             "$ARTIFACT_DIR/validation/BOOTX64.EFI"
           cp "$RUNNER_TEMP/qemu-gui-test/grub.cfg" \
             "$ARTIFACT_DIR/validation/grub-embedded.cfg"
+
+          python3 scripts/generate_compliance_bundle.py \
+            --project-root "$GITHUB_WORKSPACE" \
+            --output-dir "$ARTIFACT_DIR/compliance" \
+            --profile kernel \
+            --kernel-source "$KERNEL_DIR" \
+            --busybox-source-archive "$RUNNER_TEMP/busybox-patched-source.tar.gz" \
+            --busybox-upstream-archive "$RUNNER_TEMP/busybox.tar.bz2" \
+            --busybox-version "$BUSYBOX_VERSION" \
+            --busybox-upstream-sha256 "$BUSYBOX_SHA256" \
+            --grub-package grub-common \
+            --grub-package grub-efi-amd64-bin \
+            --grub-package grub-pc-bin
 
           scripts/record-build-info.sh \
             "$KERNEL_DIR" "$ARTIFACT_DIR"

@@ -25,6 +25,9 @@ jobs:
     name: Build BusyBox 1.37.0 and test TLS
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      BUSYBOX_VERSION: 1.37.0
+      BUSYBOX_SHA256: 3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4
 
     steps:
       - name: Checkout KiT
@@ -55,9 +58,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/busybox"
           curl --fail --location --silent --show-error \
-            https://busybox.net/downloads/busybox-1.37.0.tar.bz2 \
+            "https://busybox.net/downloads/busybox-${BUSYBOX_VERSION}.tar.bz2" \
             --output "$RUNNER_TEMP/busybox.tar.bz2"
-          echo "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4  $RUNNER_TEMP/busybox.tar.bz2" \
+          echo "${BUSYBOX_SHA256}  $RUNNER_TEMP/busybox.tar.bz2" \
             | sha256sum --check
           tar -xjf "$RUNNER_TEMP/busybox.tar.bz2" \
             --strip-components=1 -C "$RUNNER_TEMP/busybox"
@@ -66,9 +69,13 @@ jobs:
         run: |
           patch --directory="$RUNNER_TEMP/busybox" -p1 \
             < busybox/patches/0001-tls-use-bounded-key-block-and-safe-wget-timeout.patch
-          cp configs/busybox-1.37.0.config "$RUNNER_TEMP/busybox/.config"
+          cp "configs/busybox-${BUSYBOX_VERSION}.config" \
+            "$RUNNER_TEMP/busybox/.config"
           cd "$RUNNER_TEMP/busybox"
           yes '' | make oldconfig
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+            --exclude=.git -cf - -C "$RUNNER_TEMP/busybox" . \
+            | gzip -n > "$RUNNER_TEMP/busybox-patched-source.tar.gz"
 
       - name: Build statically linked BusyBox
         run: |
@@ -91,6 +98,17 @@ jobs:
           cd "$RUNNER_TEMP/busybox"
           sha256sum busybox > busybox.sha256
 
+      - name: Generate compliance bundle
+        run: |
+          python3 scripts/generate_compliance_bundle.py \
+            --project-root "$GITHUB_WORKSPACE" \
+            --output-dir "$RUNNER_TEMP/busybox/compliance" \
+            --profile busybox \
+            --busybox-source-archive "$RUNNER_TEMP/busybox-patched-source.tar.gz" \
+            --busybox-upstream-archive "$RUNNER_TEMP/busybox.tar.bz2" \
+            --busybox-version "$BUSYBOX_VERSION" \
+            --busybox-upstream-sha256 "$BUSYBOX_SHA256"
+
       - name: Upload static BusyBox artifact
         uses: actions/upload-artifact@v4
         with:
@@ -98,4 +116,5 @@ jobs:
           path: |
             ${{ runner.temp }}/busybox/busybox
             ${{ runner.temp }}/busybox/busybox.sha256
+            ${{ runner.temp }}/busybox/compliance/**
           retention-days: 14

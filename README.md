@@ -134,3 +134,6 @@ signing and recovery strategy.
 ## License
 
 See `LICENSE` for the repository license.
+See [distribution compliance status](docs/distribution-compliance.md) for
+third-party source delivery, blocked rootfs assets, and unresolved licensing
+questions.

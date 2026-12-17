@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -35,7 +36,11 @@ def resolves_inside(root: Path, relative_path: str) -> bool:
     return resolved.is_file()
 
 
-def validate(module_dir: Path) -> tuple[dict[str, int], list[str]]:
+def validate(
+    module_dir: Path,
+    expected_release: str | None = None,
+    modinfo_command: str = "modinfo",
+) -> tuple[dict[str, int], list[str]]:
     stats = {
         "module_files": 0,
         "module_entries": 0,
@@ -46,6 +51,9 @@ def validate(module_dir: Path) -> tuple[dict[str, int], list[str]]:
         "unresolved_dependencies": 0,
         "malformed_entries": 0,
         "duplicate_entries": 0,
+        "version_mismatches": 0,
+        "missing_vermagic": 0,
+        "unreadable_modules": 0,
     }
     errors: list[str] = []
     root = module_dir.resolve(strict=True)
@@ -61,6 +69,37 @@ def validate(module_dir: Path) -> tuple[dict[str, int], list[str]]:
             else:
                 module_files.add(relative_path)
     stats["module_files"] = len(module_files)
+
+    if expected_release is not None:
+        for module_path in sorted(module_files):
+            try:
+                result = subprocess.run(
+                    [modinfo_command, "-F", "vermagic", str(root / module_path)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            except OSError as error:
+                stats["unreadable_modules"] += 1
+                errors.append(f"cannot inspect vermagic for {module_path}: {error}")
+                continue
+
+            vermagic = result.stdout.strip()
+            if result.returncode != 0:
+                stats["unreadable_modules"] += 1
+                errors.append(
+                    f"cannot read vermagic for {module_path}: "
+                    f"{result.stderr.strip() or 'modinfo failed'}"
+                )
+            elif not vermagic:
+                stats["missing_vermagic"] += 1
+                errors.append(f"module has no vermagic: {module_path}")
+            elif vermagic.split()[0] != expected_release:
+                stats["version_mismatches"] += 1
+                errors.append(
+                    f"module release mismatch for {module_path}: "
+                    f"expected {expected_release}, found {vermagic.split()[0]}"
+                )
 
     entries: dict[str, int] = {}
     dependencies: list[tuple[str, str, int]] = []
@@ -133,13 +172,22 @@ def validate(module_dir: Path) -> tuple[dict[str, int], list[str]]:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print(f"Usage: {Path(sys.argv[0]).name} <module-directory>", file=sys.stderr)
+    if len(sys.argv) not in {2, 3}:
+        print(
+            f"Usage: {Path(sys.argv[0]).name} <module-directory> [expected-release]",
+            file=sys.stderr,
+        )
         return 2
 
     module_dir = Path(sys.argv[1])
+    expected_release = sys.argv[2] if len(sys.argv) == 3 else None
+    if expected_release is not None and (
+        not expected_release or any(char.isspace() for char in expected_release)
+    ):
+        print("ERROR: expected-release must be a non-empty token", file=sys.stderr)
+        return 2
     try:
-        stats, errors = validate(module_dir)
+        stats, errors = validate(module_dir, expected_release)
     except (OSError, RuntimeError, ValueError) as error:
         print(f"ERROR: cannot validate module directory {module_dir}: {error}", file=sys.stderr)
         return 1
@@ -155,6 +203,9 @@ def main() -> int:
         "unresolved_dependencies",
         "malformed_entries",
         "duplicate_entries",
+        "version_mismatches",
+        "missing_vermagic",
+        "unreadable_modules",
     ))
     print(
         "Module dependency validation: "
@@ -165,7 +216,11 @@ def main() -> int:
         f"unindexed={stats['unindexed_modules']} "
         f"unresolved={stats['unresolved_dependencies']} "
         f"malformed={stats['malformed_entries']} "
-        f"duplicates={duplicate_count} failures={failure_count}"
+        f"duplicates={duplicate_count} "
+        f"version_mismatches={stats['version_mismatches']} "
+        f"missing_vermagic={stats['missing_vermagic']} "
+        f"unreadable_modules={stats['unreadable_modules']} "
+        f"failures={failure_count}"
     )
     return 1 if failure_count else 0
 
