@@ -72,6 +72,8 @@ scripts/test-qemu-gui.sh <bzImage> <initramfs.img> <expected-kernel-release> <wo
 The kernel workflow records the KiT commit, Linux submodule commit, compiler/toolchain
 versions, defconfig/resolved-config hashes, module metadata, firmware references and
 SHA-256 checksums in the uploaded artifact.
+Module validation checks each `modules.dep` module and dependency path against the
+staged tree; synthetic-tree regression tests run in a separate lightweight workflow.
 
 Headless QEMU validation boots the generated kernel and initramfs through OVMF and
 GRUB. It verifies the Linux release and that the kernel starts `/init`, and preserves

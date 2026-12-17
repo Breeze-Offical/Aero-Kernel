@@ -5,6 +5,7 @@ KERNEL_DIR="${1:?kernel source directory is required}"
 STAGING_DIR="${2:?module staging directory is required}"
 ARTIFACT_DIR="${3:?artifact directory is required}"
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 KERNEL_RELEASE="$(make -s -C "$KERNEL_DIR" kernelrelease)"
 MODULE_DIR="$STAGING_DIR/lib/modules/$KERNEL_RELEASE"
 
@@ -21,6 +22,9 @@ for required in modules.dep modules.alias modules.symbols modules.dep.bin module
         exit 1
     fi
 done
+
+python3 "$SCRIPT_DIR/validate_module_dependencies.py" "$MODULE_DIR" 2>&1 \
+    | tee "$ARTIFACT_DIR/module-dependency-validation.txt"
 
 MODULE_INVENTORY="$ARTIFACT_DIR/module-inventory.txt"
 find "$MODULE_DIR" -type f \( -name '*.ko' -o -name '*.ko.gz' -o -name '*.ko.xz' -o -name '*.ko.zst' \) \
@@ -50,4 +54,6 @@ printf 'module_count=%s\n' "$(wc -l < "$MODULE_INVENTORY")" >> "$ARTIFACT_DIR/mo
 printf 'firmware_reference_count=%s\n' "$(wc -l < "$FIRMWARE_INVENTORY")" >> "$ARTIFACT_DIR/module-validation.txt"
 printf 'module_directory=%s\n' "${MODULE_DIR#"$STAGING_DIR"/}" >> "$ARTIFACT_DIR/module-validation.txt"
 
-echo "Validated $KERNEL_RELEASE module metadata and inventoried $(wc -l < "$MODULE_INVENTORY") modules."
+printf 'Validated %s modules; inventoried %s firmware references.\n' \
+    "$(wc -l < "$MODULE_INVENTORY")" \
+    "$(wc -l < "$FIRMWARE_INVENTORY")"
