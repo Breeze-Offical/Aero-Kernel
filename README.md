@@ -13,7 +13,13 @@ KiT-KERNEL is the Linux kernel build repository for KiT, a small operating-syste
 
 ## Linux source submodule
 
-The `kernel/source/linux` submodule is pinned to Linux commit `c44104f3642da720164042623e483283aefdd8e` and tracks:
+The `kernel/source/linux` submodule tracks Linux 6.18.65 and must be recorded from
+the parent repository's submodule revision. Verify the exact commit with:
+
+```text
+git ls-tree HEAD kernel/source/linux
+git -C kernel/source/linux rev-parse HEAD
+```
 
 ```text
 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
@@ -50,6 +56,30 @@ make -C kernel/source/linux -j"$(nproc)" modules
 ```
 
 Build outputs remain in `kernel/source/linux` unless a separate build directory is configured. The repository-level `build/` directory is reserved for generated build artifacts and is excluded from Git.
+
+## Build validation
+
+The repository provides read-only validation helpers:
+
+```text
+scripts/validate-kernel-config.sh
+scripts/validate-modules.sh <kernel-dir> <staging-dir> <validation-dir>
+scripts/record-build-info.sh <kernel-dir> <artifact-dir>
+scripts/test-qemu-boot.sh <bzImage> <initramfs.img> <expected-kernel-release>
+```
+
+The kernel workflow records the KiT commit, Linux submodule commit, compiler/toolchain
+versions, defconfig/resolved-config hashes, module metadata, firmware references and
+SHA-256 checksums in the uploaded artifact.
+
+Headless QEMU validation boots the generated kernel and initramfs through OVMF and
+GRUB. It verifies the Linux release and BusyBox initramfs banner and preserves the
+serial boot log.
+
+Kernel security policy dependencies are documented in
+[docs/kernel-security-policy.md](docs/kernel-security-policy.md). Lockdown, mandatory
+module signing, IMA, trusted keys and Secure Boot are not enabled without a viable
+signing and recovery strategy.
 
 ## License
 
