@@ -44,6 +44,7 @@ jobs:
             grub-efi-amd64-bin \
             grub-pc-bin \
             mtools \
+            openbox \
             patch \
             python3 \
             ovmf \
@@ -127,6 +128,7 @@ jobs:
           KERNEL_RELEASE="$(make -s -C kernel/source/linux kernelrelease)"
           xvfb-run --auto-servernum \
             --server-args="-screen 0 1280x800x24" \
+            bash -c 'openbox --sm-disable & exec "$@"' bash \
             scripts/test-qemu-gui.sh \
             kernel/source/linux/arch/x86/boot/bzImage \
             build/initramfs-KiT.img \

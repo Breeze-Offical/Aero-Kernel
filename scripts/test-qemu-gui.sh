@@ -126,11 +126,20 @@ if [[ -z "${WINDOW:-}" ]]; then
     exit 1
 fi
 
-GEOMETRY="$(xdotool getwindowgeometry --shell "$WINDOW")"
-WINDOW_WIDTH="$(sed -n 's/^WIDTH=//p' <<< "$GEOMETRY")"
-WINDOW_HEIGHT="$(sed -n 's/^HEIGHT=//p' <<< "$GEOMETRY")"
+WINDOW_WIDTH=""
+WINDOW_HEIGHT=""
+for _ in $(seq 1 50); do
+    GEOMETRY="$(xdotool getwindowgeometry --shell "$WINDOW")"
+    WINDOW_WIDTH="$(sed -n 's/^WIDTH=//p' <<< "$GEOMETRY")"
+    WINDOW_HEIGHT="$(sed -n 's/^HEIGHT=//p' <<< "$GEOMETRY")"
+    if [[ "$WINDOW_WIDTH" == 1280 && "$WINDOW_HEIGHT" == 800 ]]; then
+        break
+    fi
+    sleep 0.2
+done
 if [[ "$WINDOW_WIDTH" != 1280 || "$WINDOW_HEIGHT" != 800 ]]; then
-    echo "ERROR: GTK window is not fullscreen at 1280x800: ${WINDOW_WIDTH}x${WINDOW_HEIGHT}" >&2
+    DISPLAY_GEOMETRY="$(xdotool getdisplaygeometry)"
+    echo "ERROR: GTK window is not fullscreen at 1280x800: ${WINDOW_WIDTH}x${WINDOW_HEIGHT} (display: $DISPLAY_GEOMETRY)" >&2
     exit 1
 fi
 
