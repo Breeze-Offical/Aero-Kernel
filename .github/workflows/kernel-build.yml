@@ -47,7 +47,10 @@ jobs:
             patch \
             python3 \
             ovmf \
+            qemu-system-gui \
             qemu-system-x86 \
+            xvfb \
+            xdotool \
             xorriso
 
       - name: Validate KiT defconfig round trip
@@ -119,6 +122,17 @@ jobs:
             build/initramfs-KiT.img \
             "$KERNEL_RELEASE"
 
+      - name: Run fullscreen UEFI/GRUB/tty0 keyboard test
+        run: |
+          KERNEL_RELEASE="$(make -s -C kernel/source/linux kernelrelease)"
+          xvfb-run --auto-servernum \
+            --server-args="-screen 0 1280x800x24" \
+            scripts/test-qemu-gui.sh \
+            kernel/source/linux/arch/x86/boot/bzImage \
+            build/initramfs-KiT.img \
+            "$KERNEL_RELEASE" \
+            "$RUNNER_TEMP/qemu-gui-test"
+
       - name: Collect kernel artifacts
         run: |
           KERNEL_DIR="kernel/source/linux"
@@ -148,6 +162,14 @@ jobs:
             "$ARTIFACT_DIR/validation/"
           cp "$RUNNER_TEMP/qemu-boot/serial.log" \
             "$ARTIFACT_DIR/validation/qemu-serial.log"
+          cp "$RUNNER_TEMP/qemu-gui-test/gui-serial.log" \
+            "$ARTIFACT_DIR/validation/qemu-gui-serial.log"
+          cp "$RUNNER_TEMP/qemu-gui-test/kit-uefi-gui.img" \
+            "$ARTIFACT_DIR/validation/kit-uefi-gui.img"
+          cp "$RUNNER_TEMP/qemu-gui-test/EFI/BOOT/BOOTX64.EFI" \
+            "$ARTIFACT_DIR/validation/BOOTX64.EFI"
+          cp "$RUNNER_TEMP/qemu-gui-test/grub.cfg" \
+            "$ARTIFACT_DIR/validation/grub-embedded.cfg"
 
           scripts/record-build-info.sh \
             "$KERNEL_DIR" "$ARTIFACT_DIR"
@@ -161,4 +183,17 @@ jobs:
           name: kit-kernel-x86_64
           path: ${{ runner.temp }}/kit-kernel-x86_64.tar.gz
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload UEFI GUI test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kit-uefi-gui-test-diagnostics
+          path: |
+            ${{ runner.temp }}/qemu-gui-test/gui-serial.log
+            ${{ runner.temp }}/qemu-gui-test/grub.cfg
+            ${{ runner.temp }}/qemu-gui-test/EFI/BOOT/BOOTX64.EFI
+            ${{ runner.temp }}/qemu-gui-test/kit-uefi-gui.img
+          if-no-files-found: warn
           retention-days: 14

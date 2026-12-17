@@ -9,29 +9,17 @@ fi
 KERNEL="$1"
 INITRAMFS="$2"
 EXPECTED_RELEASE="$3"
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="${QEMU_TEST_WORK_DIR:-$(mktemp -d)}"
 LOG="$WORK_DIR/serial.log"
 ISO_ROOT="$WORK_DIR/iso-root"
 BOOT_ISO="$WORK_DIR/kit-qemu-test.iso"
 
-mkdir -p "$ISO_ROOT/boot/grub"
+mkdir -p "$ISO_ROOT/boot/grub" "$ISO_ROOT/KiT"
 
-cp "$KERNEL" "$ISO_ROOT/boot/vmlinuz"
-cp "$INITRAMFS" "$ISO_ROOT/boot/initramfs.img"
-
-cat > "$ISO_ROOT/boot/grub/grub.cfg" <<'EOF'
-set timeout=3
-set default=0
-
-serial --unit=0 --speed=115200
-terminal_input serial
-terminal_output serial
-
-menuentry "KiT Linux" {
-    linux /boot/vmlinuz console=ttyS0,115200 earlyprintk=serial rdinit=/init
-    initrd /boot/initramfs.img
-}
-EOF
+cp "$KERNEL" "$ISO_ROOT/KiT/vmlinuz-KiT"
+cp "$INITRAMFS" "$ISO_ROOT/KiT/initramfs-KiT.img"
+cp "$PROJECT_DIR/kit-usb-grub.cfg" "$ISO_ROOT/boot/grub/grub.cfg"
 
 if command -v grub-mkrescue >/dev/null 2>&1; then
     grub-mkrescue -o "$BOOT_ISO" "$ISO_ROOT"
@@ -103,8 +91,8 @@ if ! grep -Fq "Linux version $EXPECTED_RELEASE" "$LOG"; then
     exit 1
 fi
 
-if ! grep -Fq "Welcome to KiT Linux!" "$LOG"; then
-    echo "ERROR: initramfs BusyBox banner was not observed" >&2
+if ! grep -Fq "Run /init as init process" "$LOG"; then
+    echo "ERROR: kernel did not start the initramfs /init process" >&2
     sed -n '1,240p' "$LOG" >&2 || true
     exit 1
 fi
