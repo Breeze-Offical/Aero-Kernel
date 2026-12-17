@@ -184,14 +184,25 @@ def package_copyright_file(package: str) -> Path:
         raise RuntimeError(
             result.stderr.strip() or f"cannot list installed package {package}"
         )
-    candidates = [
-        Path(line)
-        for line in result.stdout.splitlines()
-        if line.endswith("/copyright") and Path(line).is_file()
-    ]
+    package_files = [Path(line) for line in result.stdout.splitlines() if line]
+    candidates = {
+        path
+        for path in package_files
+        if path.name == "copyright" and path.is_file()
+    }
+    package_name = package.split(":", maxsplit=1)[0]
+    # Debian packages may expose shared notices through a symlinked doc directory.
+    candidates.update(
+        documentation_dir / "copyright"
+        for documentation_dir in package_files
+        if documentation_dir.parent.name == "doc"
+        and documentation_dir.name == package_name
+        and documentation_dir.is_dir()
+        and (documentation_dir / "copyright").is_file()
+    )
     if not candidates:
         raise FileNotFoundError(f"package copyright file not found for {package}")
-    return sorted(candidates)[0]
+    return sorted(candidates)[0].resolve(strict=True)
 
 
 def static_runtime_components(licenses_dir: Path) -> list[dict[str, str]]:

@@ -205,6 +205,31 @@ class ComplianceBundleTests(unittest.TestCase):
             all((self.output / row["license_texts"]).is_file() for row in rows)
         )
 
+    def test_architecture_qualified_package_uses_shared_copyright_directory(self):
+        package = "libgcc-13-dev:amd64"
+        documentation_root = self.base / "usr" / "share" / "doc"
+        shared_documentation = documentation_root / "gcc-13-base"
+        shared_documentation.mkdir(parents=True)
+        copyright_file = shared_documentation / "copyright"
+        copyright_file.write_text("GCC package copyright\n", encoding="utf-8")
+        package_documentation = documentation_root / "libgcc-13-dev"
+        package_documentation.symlink_to(
+            shared_documentation, target_is_directory=True
+        )
+
+        def fake_run(command, **_kwargs):
+            self.assertEqual(command, ["dpkg-query", "-L", package])
+            return SimpleNamespace(
+                returncode=0,
+                stdout=f"{package_documentation}\n",
+                stderr="",
+            )
+
+        with patch.object(compliance.subprocess, "run", side_effect=fake_run):
+            result = compliance.package_copyright_file(package)
+
+        self.assertEqual(result, copyright_file.resolve())
+
     def test_compliance_generation_rejects_reintroduced_assets(self):
         blocked_paths = (
             "rootfs/bin/mbedtls-test-musl",
