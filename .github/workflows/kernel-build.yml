@@ -34,7 +34,25 @@ jobs:
             libssl-dev \
             dwarves \
             zstd \
-            kmod
+            kmod \
+            bzip2 \
+            curl \
+            cpio \
+            dosfstools \
+            gzip \
+            grub-common \
+            grub-efi-amd64-bin \
+            grub-pc-bin \
+            mtools \
+            patch \
+            python3 \
+            ovmf \
+            qemu-system-x86 \
+            xorriso
+
+      - name: Validate KiT defconfig round trip
+        run: |
+          scripts/validate-kernel-config.sh
 
       - name: Load KiT configuration
         run: |
@@ -54,6 +72,46 @@ jobs:
             INSTALL_MOD_PATH="$RUNNER_TEMP/kit-staging" \
             modules_install
 
+      - name: Validate staged modules
+        run: |
+          scripts/validate-modules.sh \
+            kernel/source/linux \
+            "$RUNNER_TEMP/kit-staging" \
+            "$RUNNER_TEMP/kit-module-validation"
+
+      - name: Build static BusyBox for initramfs
+        run: |
+          mkdir -p "$RUNNER_TEMP/busybox"
+          curl --fail --location --silent --show-error \
+            https://busybox.net/downloads/busybox-1.37.0.tar.bz2 \
+            --output "$RUNNER_TEMP/busybox.tar.bz2"
+          echo "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4  $RUNNER_TEMP/busybox.tar.bz2" \
+            | sha256sum --check
+          tar -xjf "$RUNNER_TEMP/busybox.tar.bz2" \
+            --strip-components=1 -C "$RUNNER_TEMP/busybox"
+          patch --directory="$RUNNER_TEMP/busybox" -p1 \
+            < busybox/patches/0001-tls-use-bounded-key-block-and-safe-wget-timeout.patch
+          cp configs/busybox-1.37.0.config "$RUNNER_TEMP/busybox/.config"
+          yes '' | make -C "$RUNNER_TEMP/busybox" oldconfig
+          make -C "$RUNNER_TEMP/busybox" -j"$(nproc)"
+          test -x "$RUNNER_TEMP/busybox/busybox"
+
+      - name: Build initramfs
+        run: |
+          BUSYBOX="$RUNNER_TEMP/busybox/busybox" \
+            bash build-rootfs.sh
+          test -s build/initramfs-KiT.img
+
+      - name: Run headless OVMF/GRUB/QEMU boot test
+        env:
+          QEMU_TEST_WORK_DIR: ${{ runner.temp }}/qemu-boot
+        run: |
+          KERNEL_RELEASE="$(make -s -C kernel/source/linux kernelrelease)"
+          scripts/test-qemu-boot.sh \
+            kernel/source/linux/arch/x86/boot/bzImage \
+            build/initramfs-KiT.img \
+            "$KERNEL_RELEASE"
+
       - name: Collect kernel artifacts
         run: |
           KERNEL_DIR="kernel/source/linux"
@@ -61,18 +119,31 @@ jobs:
           ARTIFACT_DIR="$RUNNER_TEMP/kit-artifacts"
 
           mkdir -p "$ARTIFACT_DIR/boot"
+          mkdir -p "$ARTIFACT_DIR/validation"
 
           cp "$KERNEL_DIR/arch/x86/boot/bzImage" \
             "$ARTIFACT_DIR/boot/vmlinuz-$KERNEL_RELEASE"
 
           cp "$KERNEL_DIR/System.map" "$ARTIFACT_DIR/boot/"
           cp "$KERNEL_DIR/.config" "$ARTIFACT_DIR/boot/"
+          cp "$KERNEL_DIR/defconfig" \
+            "$ARTIFACT_DIR/boot/defconfig.generated"
+          cp build/initramfs-KiT.img \
+            "$ARTIFACT_DIR/boot/initramfs-KiT.img"
 
           cp -a "$RUNNER_TEMP/kit-staging/lib/modules" \
             "$ARTIFACT_DIR/"
 
           printf '%s\n' "$KERNEL_RELEASE" \
             > "$ARTIFACT_DIR/boot/kernel-release.txt"
+
+          cp -a "$RUNNER_TEMP/kit-module-validation/." \
+            "$ARTIFACT_DIR/validation/"
+          cp "$RUNNER_TEMP/qemu-boot/serial.log" \
+            "$ARTIFACT_DIR/validation/qemu-serial.log"
+
+          scripts/record-build-info.sh \
+            "$KERNEL_DIR" "$ARTIFACT_DIR"
 
           tar -C "$ARTIFACT_DIR" \
             -czf "$RUNNER_TEMP/kit-kernel-x86_64.tar.gz" .
