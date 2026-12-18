@@ -1,4 +1,4 @@
-name: BusyBox TLS Regression
+name: BusyBox HTTPS Safety Regression
 
 on:
   push:
@@ -7,14 +7,14 @@ on:
       - ".github/workflows/busybox-tls.yml"
       - "busybox/**"
       - "configs/busybox-1.37.0.config"
-      - "tests/https/test_busybox_tls.py"
+      - "tests/https/test_busybox_https_policy.py"
   pull_request:
     branches: [main]
     paths:
       - ".github/workflows/busybox-tls.yml"
       - "busybox/**"
       - "configs/busybox-1.37.0.config"
-      - "tests/https/test_busybox_tls.py"
+      - "tests/https/test_busybox_https_policy.py"
   workflow_dispatch:
 
 permissions:
@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   build-and-test:
-    name: Build BusyBox 1.37.0 and test TLS
+    name: Build BusyBox 1.37.0 and test HTTPS policy
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     env:
@@ -31,7 +31,8 @@ jobs:
 
     steps:
       - name: Checkout KiT
-        uses: actions/checkout@v4
+        # actions/checkout v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
       - name: Install build and test dependencies
         run: |
@@ -40,9 +41,20 @@ jobs:
             build-essential \
             bzip2 \
             libc6-dev \
-            openssl \
             patch \
             python3
+
+      - name: Record build dependency versions
+        run: |
+          dpkg-query -W -f='${binary:Package}=${Version}\n' \
+            build-essential bzip2 libc6-dev patch python3 \
+            | LC_ALL=C sort > "$RUNNER_TEMP/busybox-build-dependencies.txt"
+          {
+            gcc --version | head -n 1
+            make --version | head -n 1
+            patch --version | head -n 1
+            python3 --version
+          } > "$RUNNER_TEMP/busybox-toolchain.txt"
 
       - name: Verify static libc dependencies
         run: |
@@ -72,25 +84,22 @@ jobs:
           cp "configs/busybox-${BUSYBOX_VERSION}.config" \
             "$RUNNER_TEMP/busybox/.config"
           cd "$RUNNER_TEMP/busybox"
-          yes '' | make oldconfig
+          make oldconfig </dev/null
           tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
             --exclude=.git -cf - -C "$RUNNER_TEMP/busybox" . \
             | gzip -n > "$RUNNER_TEMP/busybox-patched-source.tar.gz"
 
-      - name: Build statically linked BusyBox
+      - name: Build statically linked BusyBox without HTTPS
         run: |
           make -C "$RUNNER_TEMP/busybox" -j2
           test -x "$RUNNER_TEMP/busybox/busybox"
-          "$RUNNER_TEMP/busybox/busybox" bbconfig \
-            | grep -q '^CONFIG_STATIC=y$'
-          "$RUNNER_TEMP/busybox/busybox" bbconfig \
-            | grep -q '^CONFIG_TLS=y$'
-          "$RUNNER_TEMP/busybox/busybox" bbconfig \
-            | grep -q '^CONFIG_FEATURE_WGET_HTTPS=y$'
+          grep -q '^CONFIG_STATIC=y$' "$RUNNER_TEMP/busybox/.config"
+          grep -q '^# CONFIG_TLS is not set$' "$RUNNER_TEMP/busybox/.config"
+          grep -q '^# CONFIG_FEATURE_WGET_HTTPS is not set$' "$RUNNER_TEMP/busybox/.config"
 
-      - name: Run local TLS regression tests
+      - name: Run HTTP and fail-closed HTTPS regression tests
         run: |
-          python3 tests/https/test_busybox_tls.py \
+          python3 tests/https/test_busybox_https_policy.py \
             --busybox "$RUNNER_TEMP/busybox/busybox"
 
       - name: Generate BusyBox SHA-256 checksum
@@ -110,11 +119,14 @@ jobs:
             --busybox-upstream-sha256 "$BUSYBOX_SHA256"
 
       - name: Upload static BusyBox artifact
-        uses: actions/upload-artifact@v4
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: kit-busybox-1.37.0-static
           path: |
             ${{ runner.temp }}/busybox/busybox
             ${{ runner.temp }}/busybox/busybox.sha256
             ${{ runner.temp }}/busybox/compliance/**
+            ${{ runner.temp }}/busybox-build-dependencies.txt
+            ${{ runner.temp }}/busybox-toolchain.txt
           retention-days: 14

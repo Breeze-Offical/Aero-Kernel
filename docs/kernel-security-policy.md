@@ -66,6 +66,32 @@ SELinux infrastructure is enabled, but no policy or userspace policy management 
 included. The project must decide whether SELinux is the supported mandatory-access-
 control policy before enabling enforcement through kernel or initramfs configuration.
 
+## Initramfs console
+
+The rootfs source contains no unconditional console login. `build-rootfs.sh` configures
+the staged initramfs explicitly:
+
+- `KIT_CONSOLE_MODE=development` starts a direct root shell on `tty0`. This is the
+  default for local development and QEMU CI. The locked root password does not protect
+  this shell.
+- `KIT_CONSOLE_MODE=release` starts BusyBox `login` and requires
+  `KIT_ROOT_PASSWORD_HASH` to populate the staged root shadow entry. Release mode
+  fails the initramfs build if the hash is absent or malformed; no password hash is
+  committed to the repository.
+
+Do not distribute a development-mode initramfs as an authenticated release image.
+Recovery and credential rotation for release images remain release-owner decisions.
+
+## BusyBox HTTPS
+
+BusyBox's internal TLS client does not validate certificate chains or hostnames. KiT
+disables `CONFIG_TLS` and BusyBox wget HTTPS support so HTTPS requests fail before
+network access; this is a deliberate fail-closed limitation, not certificate
+validation. No CA trust store is shipped because its provenance has not been
+established. Do not use BusyBox wget for authenticated downloads. A TLS-capable
+replacement must verify chain and hostname, reject invalid/expired certificates, and
+use a provenance-verified trust store before HTTPS is enabled.
+
 ## Release audit checklist
 
 Before changing any policy-dependent option, verify all of the following:

@@ -7,6 +7,26 @@ LOG_DIR=/tmp/qemu-runtime-test-logs
 mkdir -p "$LOG_DIR"
 SKIP_REASON=
 
+assert_disposable_virtio_disk() {
+    disk="$1"
+    case "$disk" in
+        /dev/vda|/dev/vdb|/dev/vdc|/dev/vdd) ;;
+        *) echo "Refusing unexpected test disk path: $disk"; return 1 ;;
+    esac
+    [ -b "$disk" ] || { echo "Disposable block device is missing: $disk"; return 1; }
+    name="${disk##*/}"
+    device_path="/sys/class/block/$name/device"
+    [ -L "$device_path" ] || { echo "Block device is not a sysfs VirtIO device: $disk"; return 1; }
+    resolved="$(readlink -f "$device_path" 2>/dev/null)" || {
+        echo "Could not resolve VirtIO device path for $disk"
+        return 1
+    }
+    case "$resolved" in
+        */virtio[0-9]*) ;;
+        *) echo "Refusing to format non-VirtIO device $disk ($resolved)"; return 1 ;;
+    esac
+}
+
 test_cpu_smp() {
     model="$(grep -m 1 -E '^(model name|Hardware)[[:space:]]*:' /proc/cpuinfo)"
     processors="$(grep -c '^processor[[:space:]]*:' /proc/cpuinfo)"
@@ -53,7 +73,7 @@ test_virtio_blk() {
 
 test_storage_ext2() {
     modprobe virtio_blk || { echo "Could not load virtio_blk"; return 1; }
-    [ -b /dev/vda ] || { echo "Disposable block device /dev/vda is missing"; return 1; }
+    assert_disposable_virtio_disk /dev/vda || return 1
     mkfs.ext2 /dev/vda || { echo "BusyBox mkfs.ext2 failed"; return 1; }
     mkdir -p /mnt/kit-test
     mount -t ext2 /dev/vda /mnt/kit-test || { echo "Could not mount ext2 on /dev/vda"; return 1; }
@@ -72,7 +92,7 @@ test_storage_ext2() {
 test_vfat() {
     modprobe virtio_blk || { echo "Could not load virtio_blk"; return 1; }
     modprobe vfat || { echo "Could not load vfat"; return 1; }
-    [ -b /dev/vda ] || { echo "Disposable block device /dev/vda is missing"; return 1; }
+    assert_disposable_virtio_disk /dev/vda || return 1
     mkfs.vfat /dev/vda || { echo "BusyBox mkfs.vfat failed"; return 1; }
     mkdir -p /mnt/kit-test
     mount -t vfat /dev/vda /mnt/kit-test || { echo "Could not mount vfat on /dev/vda"; return 1; }
@@ -185,10 +205,11 @@ test_filesystem_registration() {
 }
 
 test_btrfs() {
-    [ -b /dev/vdb ] || {
-        SKIP_REASON="No host-formatted disposable Btrfs image was available"
+    [ -f /qemu-runtime-formats/btrfs ] || {
+        SKIP_REASON="Host mkfs.btrfs was unavailable; Btrfs module loading and registration are tested"
         return 77
     }
+    assert_disposable_virtio_disk /dev/vdb || return 1
     for module in blake2b_generic xxhash_generic crc32c_cryptoapi; do
         modprobe "$module" || { echo "Could not load Btrfs checksum module $module"; return 1; }
     done
@@ -208,13 +229,45 @@ test_btrfs() {
 }
 
 test_xfs_mount() {
-    SKIP_REASON="Host mkfs.xfs is unavailable; XFS module load and registration are tested"
-    return 77
+    [ -f /qemu-runtime-formats/xfs ] || {
+        SKIP_REASON="Host mkfs.xfs was unavailable; XFS module load and registration are tested"
+        return 77
+    }
+    assert_disposable_virtio_disk /dev/vdc || return 1
+    modprobe xfs || { echo "Could not load xfs"; return 1; }
+    mkdir -p /mnt/kit-test
+    mount -t xfs /dev/vdc /mnt/kit-test || { echo "Could not mount XFS on /dev/vdc"; return 1; }
+    printf '%s\n' 'KiT disposable XFS readback' > /mnt/kit-test/readback.txt
+    printf '%s\n' 'KiT disposable XFS readback' > /tmp/xfs-expected.txt
+    cmp -s /mnt/kit-test/readback.txt /tmp/xfs-expected.txt || {
+        umount /mnt/kit-test
+        echo "XFS readback did not match"
+        return 1
+    }
+    umount /mnt/kit-test || { echo "Could not unmount XFS"; return 1; }
+    rm -f /tmp/xfs-expected.txt
+    echo "Mounted XFS image, wrote and read back data, and unmounted"
 }
 
 test_f2fs_mount() {
-    SKIP_REASON="Host mkfs.f2fs is unavailable; F2FS module load and registration are tested"
-    return 77
+    [ -f /qemu-runtime-formats/f2fs ] || {
+        SKIP_REASON="Host mkfs.f2fs was unavailable; F2FS module load and registration are tested"
+        return 77
+    }
+    assert_disposable_virtio_disk /dev/vdd || return 1
+    modprobe f2fs || { echo "Could not load f2fs"; return 1; }
+    mkdir -p /mnt/kit-test
+    mount -t f2fs /dev/vdd /mnt/kit-test || { echo "Could not mount F2FS on /dev/vdd"; return 1; }
+    printf '%s\n' 'KiT disposable F2FS readback' > /mnt/kit-test/readback.txt
+    printf '%s\n' 'KiT disposable F2FS readback' > /tmp/f2fs-expected.txt
+    cmp -s /mnt/kit-test/readback.txt /tmp/f2fs-expected.txt || {
+        umount /mnt/kit-test
+        echo "F2FS readback did not match"
+        return 1
+    }
+    umount /mnt/kit-test || { echo "Could not unmount F2FS"; return 1; }
+    rm -f /tmp/f2fs-expected.txt
+    echo "Mounted F2FS image, wrote and read back data, and unmounted"
 }
 
 test_stability() {

@@ -3,6 +3,5 @@
 ::sysinit:/bin/mount -t sysfs sysfs /sys
 ::sysinit:/bin/hostname -F /etc/hostname
 ::sysinit:/etc/boot-banner
-tty0::respawn:/bin/cttyhack /bin/sh
 ::ctrlaltdel:/bin/reboot
 ::shutdown:/bin/umount -a -r

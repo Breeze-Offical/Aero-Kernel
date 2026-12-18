@@ -5,6 +5,7 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="$PROJECT_DIR/build"
 ROOTFS_DIR="$BUILD_DIR/rootfs"
 BUSYBOX_BIN="${BUSYBOX:-$(command -v busybox || true)}"
+KIT_CONSOLE_MODE="${KIT_CONSOLE_MODE:-development}"
 
 if [[ -z "$BUSYBOX_BIN" || ! -x "$BUSYBOX_BIN" ]]; then
     echo "Error: BusyBox not found."
@@ -33,11 +34,18 @@ while IFS= read -r applet; do
     ln -sfn busybox "$ROOTFS_DIR/bin/$applet"
 done < <("$ROOTFS_DIR/bin/busybox" --list)
 
+python3 "$PROJECT_DIR/scripts/configure_root_console.py" \
+    --rootfs "$ROOTFS_DIR" \
+    --mode "$KIT_CONSOLE_MODE"
+
 mkdir -p "$BUILD_DIR"
 
 (
     cd "$ROOTFS_DIR"
-    find . -print0 | cpio --null -o --format=newc | gzip -9 \
+    find . -print0 \
+        | LC_ALL=C sort -z \
+        | cpio --null --create --format=newc --reproducible \
+        | gzip -n -9 \
         > "$BUILD_DIR/initramfs-KiT.img"
 )
 

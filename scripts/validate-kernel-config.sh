@@ -5,17 +5,29 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KERNEL_DIR="${1:-$PROJECT_DIR/kernel/source/linux}"
 DEFCONFIG="$PROJECT_DIR/kernel/config/kit_defconfig"
 
-if [[ ! -f "$DEFCONFIG" ]]; then
-    echo "ERROR: missing KiT defconfig: $DEFCONFIG" >&2
+if [[ ! -f "$DEFCONFIG" || ! -f "$KERNEL_DIR/Makefile" ]]; then
+    echo "ERROR: missing KiT defconfig or Linux source Makefile" >&2
     exit 1
 fi
 
-make -C "$KERNEL_DIR" defconfig >/dev/null
-cp "$DEFCONFIG" "$KERNEL_DIR/.config"
-make -C "$KERNEL_DIR" olddefconfig
-make -C "$KERNEL_DIR" savedefconfig
+TMP_BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kit-kconfig.XXXXXX")"
+cleanup() {
+    status=$?
+    trap - EXIT
+    rm -rf -- "$TMP_BUILD_DIR"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-python3 - "$DEFCONFIG" "$KERNEL_DIR/defconfig" <<'PY'
+make -C "$KERNEL_DIR" O="$TMP_BUILD_DIR" defconfig >/dev/null
+cp "$DEFCONFIG" "$TMP_BUILD_DIR/.config"
+make -C "$KERNEL_DIR" O="$TMP_BUILD_DIR" olddefconfig
+make -C "$KERNEL_DIR" O="$TMP_BUILD_DIR" savedefconfig
+
+python3 - "$DEFCONFIG" "$TMP_BUILD_DIR/defconfig" <<'PY'
 import sys
 
 source_path, generated_path = sys.argv[1:]

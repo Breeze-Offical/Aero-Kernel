@@ -53,7 +53,7 @@ questions. It is not legal advice or legal clearance.
 | musl in the removed test binary | DWARF paths identify musl 1.2.6 and a Fedora `2.fc45` build path; exact package hash/link provenance is not preserved | Fedora's `f45` musl spec declares MIT. The containing executable is absent from the distribution tree; this does not establish the binary's exact linked inputs. |
 | Mbed TLS test binary | Version, source revision, and build recipe not established from history or binary metadata | License and notices remain unknown. The binary was removed and is preserved outside the repository; staging and compliance generation reject its reintroduction. |
 | CA trust bundle | Source/version/generation process not established | Applicable data terms and attribution remain unknown. The bundle was removed and is preserved outside the repository; staging and compliance generation reject its reintroduction. |
-| Firmware | No firmware blobs are staged by these workflows | Existing per-file manifest classifications are unchanged and are not legal clearance. In particular, 175 Intel/Realtek OSI-conditioned entries remain unresolved. |
+| Firmware | No firmware blobs are staged by these workflows | The generated kernel artifact inventories built-in and modular firmware requests, including missing files. The repository does not contain a per-file legal/distribution classification manifest; no classification is inferred or approved here. |
 
 ## Source delivery and remaining requirements
 
@@ -83,20 +83,22 @@ questions. It is not legal advice or legal clearance.
   applicable data terms and attribution, reproducible generation procedure,
   and update process are verified and recorded.
 - `tests/https/mbedtls-test.c` and `tests/https/https-test.c` still name the
-  former CA path, but current workflows do not compile them. The active
-  BusyBox TLS workflow uses its separate local test certificate and does not
-  require this rootfs bundle.
-- Replacing the blocked HTTPS test should use a selected, explicitly pinned
-  Mbed TLS source release and a pinned musl toolchain, with checksums, license
-  texts, notices, and a reproducible build recipe. No version is selected by
-  this change. A replacement CA bundle should come from a verifiable,
-  versioned certificate package with its upstream attribution and update
-  process.
+  former CA path, but current workflows do not compile them. The BusyBox
+  regression workflow verifies that HTTPS is disabled because BusyBox's
+  internal TLS client does not validate certificates.
+- No certificate-validating HTTPS client or rootfs CA bundle is currently
+  provided. Any future HTTPS implementation must select an explicitly pinned
+  TLS source and toolchain, verify certificate chains and hostnames, and use a
+  verifiable versioned trust store with its attribution and update process.
+  Checksums, license texts, notices, and build provenance must accompany that
+  selection.
 - The current source archive is generated from the committed KiT revision;
   uncommitted changes are not represented. Local ignored kernel modules are
   rejected from rootfs staging and are not copied or deleted.
-- Firmware binaries and classifications are outside this remediation. Do not
-  bundle firmware based on the manifest's provisional `INCLUDE` label.
+- Firmware binaries and legal/distribution classifications are outside this
+  remediation. `validation/firmware-required.json` is a technical requirements
+  inventory only; do not treat it as a license decision or bundle firmware
+  based on it.
 
 ## Qualified legal review still needed
 
@@ -105,7 +107,7 @@ questions. It is not legal advice or legal clearance.
    that.
 2. Whether immutable source references for Linux and GRUB are sufficient for
    each intended distribution channel, retention period, and recipient group.
-3. The 175 Intel/Realtek entries, all vendor-restricted firmware entries, and
-   every unresolved/wildcard firmware reference in the existing manifest.
+3. Per-file firmware legal/distribution classifications and any unresolved or
+   wildcard firmware requirements before considering firmware distribution.
 4. The Mbed TLS binary's exact source/license and the CA bundle's source and
    applicable terms, before either is reintroduced into a distributed image.

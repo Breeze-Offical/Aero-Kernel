@@ -5,9 +5,6 @@ on:
     branches: [main]
     paths:
       - .github/workflows/compliance-tests.yml
-      - build-rootfs.sh
-      - rootfs/bin/mbedtls-test-musl
-      - rootfs/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
       - scripts/generate_compliance_bundle.py
       - scripts/stage_rootfs.py
       - tests/test_compliance_bundle.py
@@ -23,7 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout KiT
-        uses: actions/checkout@v4
+        # actions/checkout v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
       - name: Validate distribution rootfs inputs
         run: python3 -B scripts/stage_rootfs.py --check-source rootfs

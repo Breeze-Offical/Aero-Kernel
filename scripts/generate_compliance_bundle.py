@@ -396,13 +396,13 @@ def generate(
             "component": "Firmware",
             "version": "Not bundled",
             "source_revision": "No firmware blob source revision in this artifact",
-            "license": "Per-file manifest classifications remain provisional",
+            "license": "Not classified; no per-file legal firmware manifest is included",
             "license_texts": "",
             "copyright_notices": "No firmware blobs are included",
-            "source_reference": "Firmware-reference inventory only; no blobs staged",
+            "source_reference": "Technical firmware requirement inventory; no blobs staged",
             "source_delivery": "not applicable to this artifact",
             "distribution_status": "NOT_BUNDLED",
-            "notes": "This generation does not read, alter, or approve firmware classifications.",
+            "notes": "Firmware requirements are inventoried separately, but this compliance bundle makes no per-file legal or distribution classification.",
         },
     ]
     if include_static_runtime:
@@ -480,7 +480,7 @@ def generate(
         "Linux source is referenced by its exact submodule commit but not bundled; legal sufficiency and durable access must be verified for each distribution.",
         "GRUB source package revisions and copyright files are recorded; GRUB source is referenced, not bundled.",
         "The unverified Mbed TLS binary and CA bundle are absent; staging and compliance generation reject reintroduction.",
-        "No firmware blobs are included and firmware manifest classifications are unchanged.",
+        "No firmware blobs are included. The generated firmware inventory records technical requests only and makes no legal or distribution classification.",
     ]
     (output_dir / "EXCLUDED-FROM-SOURCE.txt").write_text(
         "rootfs/bin/mbedtls-test-musl — removed; Mbed TLS source/version/license/build recipe unknown; reintroduction is rejected.\n"

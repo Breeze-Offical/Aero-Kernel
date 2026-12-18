@@ -50,19 +50,10 @@ find "$MODULE_DIR" -type f \( -name '*.ko' -o -name '*.ko.gz' -o -name '*.ko.xz'
         printf '%s %s\n' "$sha" "${module#"$STAGING_DIR"/}"
     done > "$MODULE_INVENTORY"
 
-FIRMWARE_INVENTORY="$ARTIFACT_DIR/firmware-required.txt"
-: > "$FIRMWARE_INVENTORY"
-
-while IFS= read -r -d '' module; do
-    names="$(modinfo -F firmware "$module" 2>/dev/null || true)"
-    if [[ -n "$names" ]]; then
-        while IFS= read -r name; do
-            [[ -n "$name" ]] && printf '%s\t%s\n' "$name" "${module#"$STAGING_DIR"/}" >> "$FIRMWARE_INVENTORY"
-        done <<< "$names"
-    fi
-done < <(find "$MODULE_DIR" -type f \( -name '*.ko' -o -name '*.ko.gz' -o -name '*.ko.xz' -o -name '*.ko.zst' \) -print0)
-
-sort -u -o "$FIRMWARE_INVENTORY" "$FIRMWARE_INVENTORY"
+FIRMWARE_INVENTORY="$ARTIFACT_DIR/firmware-required.json"
+python3 "$SCRIPT_DIR/generate_firmware_inventory.py" \
+    "$MODULE_DIR" "$FIRMWARE_INVENTORY" \
+    --firmware-root "$STAGING_DIR/lib/firmware"
 
 printf 'kernel_release=%s\n' "$KERNEL_RELEASE" > "$ARTIFACT_DIR/module-validation.txt"
 printf 'kernel_source_commit=%s\n' \
@@ -72,9 +63,9 @@ printf 'kernel_config_sha256=%s\n' \
     "$(sha256sum "$KERNEL_DIR/.config" | awk '{print $1}')" \
     >> "$ARTIFACT_DIR/module-validation.txt"
 printf 'module_count=%s\n' "$(wc -l < "$MODULE_INVENTORY")" >> "$ARTIFACT_DIR/module-validation.txt"
-printf 'firmware_reference_count=%s\n' "$(wc -l < "$FIRMWARE_INVENTORY")" >> "$ARTIFACT_DIR/module-validation.txt"
+FIRMWARE_COUNT="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1], encoding="utf-8"))["firmware"]))' "$FIRMWARE_INVENTORY")"
+printf 'firmware_reference_count=%s\n' "$FIRMWARE_COUNT" >> "$ARTIFACT_DIR/module-validation.txt"
 printf 'module_directory=%s\n' "${MODULE_DIR#"$STAGING_DIR"/}" >> "$ARTIFACT_DIR/module-validation.txt"
 
-printf 'Validated %s modules; inventoried %s firmware references.\n' \
-    "$(wc -l < "$MODULE_INVENTORY")" \
-    "$(wc -l < "$FIRMWARE_INVENTORY")"
+printf 'Validated %s modules; inventoried %s unique firmware paths.\n' \
+    "$(wc -l < "$MODULE_INVENTORY")" "$FIRMWARE_COUNT"
