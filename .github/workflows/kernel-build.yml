@@ -15,6 +15,9 @@ jobs:
     name: Build x86_64 Kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      BUSYBOX_VERSION: 1.37.0
+      BUSYBOX_SHA256: 3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4
 
     steps:
       - name: Checkout KiT
@@ -34,7 +37,29 @@ jobs:
             libssl-dev \
             dwarves \
             zstd \
-            kmod
+            kmod \
+            bzip2 \
+            curl \
+            cpio \
+            dosfstools \
+            gzip \
+            grub-common \
+            grub-efi-amd64-bin \
+            grub-pc-bin \
+            mtools \
+            openbox \
+            patch \
+            python3 \
+            ovmf \
+            qemu-system-gui \
+            qemu-system-x86 \
+            xvfb \
+            xdotool \
+            xorriso
+
+      - name: Validate KiT defconfig round trip
+        run: |
+          scripts/validate-kernel-config.sh
 
       - name: Load KiT configuration
         run: |
@@ -50,9 +75,78 @@ jobs:
 
       - name: Install modules into staging directory
         run: |
+          MODULE_STAGING="$RUNNER_TEMP/kit-staging"
+          if [[ -e "$MODULE_STAGING" ]]; then
+            echo "ERROR: refusing to reuse module staging directory: $MODULE_STAGING" >&2
+            exit 1
+          fi
+          mkdir -p "$MODULE_STAGING"
           make -C kernel/source/linux \
-            INSTALL_MOD_PATH="$RUNNER_TEMP/kit-staging" \
+            INSTALL_MOD_PATH="$MODULE_STAGING" \
             modules_install
+
+      - name: Validate staged modules
+        run: |
+          scripts/validate-modules.sh \
+            kernel/source/linux \
+            "$RUNNER_TEMP/kit-staging" \
+            "$RUNNER_TEMP/kit-module-validation"
+
+      - name: Build static BusyBox for initramfs
+        run: |
+          for lib in libm.a libresolv.a; do
+            path="$(gcc -print-file-name="$lib")"
+            test -f "$path" || {
+              echo "Missing static dependency: $lib ($path)" >&2
+              exit 1
+            }
+          done
+          mkdir -p "$RUNNER_TEMP/busybox"
+          curl --fail --location --silent --show-error \
+            "https://busybox.net/downloads/busybox-${BUSYBOX_VERSION}.tar.bz2" \
+            --output "$RUNNER_TEMP/busybox.tar.bz2"
+          echo "${BUSYBOX_SHA256}  $RUNNER_TEMP/busybox.tar.bz2" \
+            | sha256sum --check
+          tar -xjf "$RUNNER_TEMP/busybox.tar.bz2" \
+            --strip-components=1 -C "$RUNNER_TEMP/busybox"
+          patch --directory="$RUNNER_TEMP/busybox" -p1 \
+            < busybox/patches/0001-tls-use-bounded-key-block-and-safe-wget-timeout.patch
+          cp "configs/busybox-${BUSYBOX_VERSION}.config" \
+            "$RUNNER_TEMP/busybox/.config"
+          yes '' | make -C "$RUNNER_TEMP/busybox" oldconfig
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+            --exclude=.git -cf - -C "$RUNNER_TEMP/busybox" . \
+            | gzip -n > "$RUNNER_TEMP/busybox-patched-source.tar.gz"
+          make -C "$RUNNER_TEMP/busybox" -j"$(nproc)"
+          test -x "$RUNNER_TEMP/busybox/busybox"
+
+      - name: Build initramfs
+        run: |
+          BUSYBOX="$RUNNER_TEMP/busybox/busybox" \
+            bash build-rootfs.sh
+          test -s build/initramfs-KiT.img
+
+      - name: Run headless OVMF/GRUB/QEMU boot test
+        env:
+          QEMU_TEST_WORK_DIR: ${{ runner.temp }}/qemu-boot
+        run: |
+          KERNEL_RELEASE="$(make -s -C kernel/source/linux kernelrelease)"
+          scripts/test-qemu-boot.sh \
+            kernel/source/linux/arch/x86/boot/bzImage \
+            build/initramfs-KiT.img \
+            "$KERNEL_RELEASE"
+
+      - name: Run fullscreen UEFI/GRUB/tty0 keyboard test
+        run: |
+          KERNEL_RELEASE="$(make -s -C kernel/source/linux kernelrelease)"
+          xvfb-run --auto-servernum \
+            --server-args="-screen 0 1280x800x24" \
+            bash -c 'openbox --sm-disable & exec "$@"' bash \
+            scripts/test-qemu-gui.sh \
+            kernel/source/linux/arch/x86/boot/bzImage \
+            build/initramfs-KiT.img \
+            "$KERNEL_RELEASE" \
+            "$RUNNER_TEMP/qemu-gui-test"
 
       - name: Collect kernel artifacts
         run: |
@@ -61,18 +155,52 @@ jobs:
           ARTIFACT_DIR="$RUNNER_TEMP/kit-artifacts"
 
           mkdir -p "$ARTIFACT_DIR/boot"
+          mkdir -p "$ARTIFACT_DIR/validation"
 
           cp "$KERNEL_DIR/arch/x86/boot/bzImage" \
             "$ARTIFACT_DIR/boot/vmlinuz-$KERNEL_RELEASE"
 
           cp "$KERNEL_DIR/System.map" "$ARTIFACT_DIR/boot/"
           cp "$KERNEL_DIR/.config" "$ARTIFACT_DIR/boot/"
+          cp "$KERNEL_DIR/defconfig" \
+            "$ARTIFACT_DIR/boot/defconfig.generated"
+          cp build/initramfs-KiT.img \
+            "$ARTIFACT_DIR/boot/initramfs-KiT.img"
 
           cp -a "$RUNNER_TEMP/kit-staging/lib/modules" \
             "$ARTIFACT_DIR/"
 
           printf '%s\n' "$KERNEL_RELEASE" \
             > "$ARTIFACT_DIR/boot/kernel-release.txt"
+
+          cp -a "$RUNNER_TEMP/kit-module-validation/." \
+            "$ARTIFACT_DIR/validation/"
+          cp "$RUNNER_TEMP/qemu-boot/serial.log" \
+            "$ARTIFACT_DIR/validation/qemu-serial.log"
+          cp "$RUNNER_TEMP/qemu-gui-test/gui-serial.log" \
+            "$ARTIFACT_DIR/validation/qemu-gui-serial.log"
+          cp "$RUNNER_TEMP/qemu-gui-test/kit-uefi-gui.img" \
+            "$ARTIFACT_DIR/validation/kit-uefi-gui.img"
+          cp "$RUNNER_TEMP/qemu-gui-test/EFI/BOOT/BOOTX64.EFI" \
+            "$ARTIFACT_DIR/validation/BOOTX64.EFI"
+          cp "$RUNNER_TEMP/qemu-gui-test/grub.cfg" \
+            "$ARTIFACT_DIR/validation/grub-embedded.cfg"
+
+          python3 scripts/generate_compliance_bundle.py \
+            --project-root "$GITHUB_WORKSPACE" \
+            --output-dir "$ARTIFACT_DIR/compliance" \
+            --profile kernel \
+            --kernel-source "$KERNEL_DIR" \
+            --busybox-source-archive "$RUNNER_TEMP/busybox-patched-source.tar.gz" \
+            --busybox-upstream-archive "$RUNNER_TEMP/busybox.tar.bz2" \
+            --busybox-version "$BUSYBOX_VERSION" \
+            --busybox-upstream-sha256 "$BUSYBOX_SHA256" \
+            --grub-package grub-common \
+            --grub-package grub-efi-amd64-bin \
+            --grub-package grub-pc-bin
+
+          scripts/record-build-info.sh \
+            "$KERNEL_DIR" "$ARTIFACT_DIR"
 
           tar -C "$ARTIFACT_DIR" \
             -czf "$RUNNER_TEMP/kit-kernel-x86_64.tar.gz" .
@@ -83,4 +211,17 @@ jobs:
           name: kit-kernel-x86_64
           path: ${{ runner.temp }}/kit-kernel-x86_64.tar.gz
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload UEFI GUI test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kit-uefi-gui-test-diagnostics
+          path: |
+            ${{ runner.temp }}/qemu-gui-test/gui-serial.log
+            ${{ runner.temp }}/qemu-gui-test/grub.cfg
+            ${{ runner.temp }}/qemu-gui-test/EFI/BOOT/BOOTX64.EFI
+            ${{ runner.temp }}/qemu-gui-test/kit-uefi-gui.img
+          if-no-files-found: warn
           retention-days: 14

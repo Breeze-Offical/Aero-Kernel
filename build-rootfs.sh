@@ -18,10 +18,14 @@ for cmd in cpio gzip find; do
     }
 done
 
+python3 "$PROJECT_DIR/scripts/stage_rootfs.py" \
+    --check-source "$PROJECT_DIR/rootfs"
+
 rm -rf "$ROOTFS_DIR"
 mkdir -p "$ROOTFS_DIR"
 
-cp -a "$PROJECT_DIR/rootfs/." "$ROOTFS_DIR/"
+python3 "$PROJECT_DIR/scripts/stage_rootfs.py" \
+    "$PROJECT_DIR/rootfs" "$ROOTFS_DIR"
 cp "$BUSYBOX_BIN" "$ROOTFS_DIR/bin/busybox"
 
 while IFS= read -r applet; do

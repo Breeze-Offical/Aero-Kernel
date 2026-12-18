@@ -1,0 +1,38 @@
+name: Distribution compliance checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/compliance-tests.yml
+      - build-rootfs.sh
+      - rootfs/bin/mbedtls-test-musl
+      - rootfs/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
+      - scripts/generate_compliance_bundle.py
+      - scripts/stage_rootfs.py
+      - tests/test_compliance_bundle.py
+      - tests/test_distribution_staging.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Test compliance inventory and rootfs staging
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout KiT
+        uses: actions/checkout@v4
+
+      - name: Validate distribution rootfs inputs
+        run: python3 -B scripts/stage_rootfs.py --check-source rootfs
+
+      - name: Run focused unit tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python3 -B -m unittest discover \
+            -s tests -p 'test_compliance_bundle.py' -v
+          python3 -B -m unittest discover \
+            -s tests -p 'test_distribution_staging.py' -v

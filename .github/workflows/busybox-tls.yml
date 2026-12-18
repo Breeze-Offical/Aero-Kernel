@@ -1,0 +1,120 @@
+name: BusyBox TLS Regression
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/busybox-tls.yml"
+      - "busybox/**"
+      - "configs/busybox-1.37.0.config"
+      - "tests/https/test_busybox_tls.py"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/busybox-tls.yml"
+      - "busybox/**"
+      - "configs/busybox-1.37.0.config"
+      - "tests/https/test_busybox_tls.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build BusyBox 1.37.0 and test TLS
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      BUSYBOX_VERSION: 1.37.0
+      BUSYBOX_SHA256: 3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4
+
+    steps:
+      - name: Checkout KiT
+        uses: actions/checkout@v4
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            bzip2 \
+            libc6-dev \
+            openssl \
+            patch \
+            python3
+
+      - name: Verify static libc dependencies
+        run: |
+          for lib in libm.a libresolv.a; do
+            path="$(gcc -print-file-name="$lib")"
+            test -f "$path" || {
+              echo "Missing static dependency: $lib ($path)" >&2
+              exit 1
+            }
+          done
+
+      - name: Fetch and verify upstream BusyBox 1.37.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/busybox"
+          curl --fail --location --silent --show-error \
+            "https://busybox.net/downloads/busybox-${BUSYBOX_VERSION}.tar.bz2" \
+            --output "$RUNNER_TEMP/busybox.tar.bz2"
+          echo "${BUSYBOX_SHA256}  $RUNNER_TEMP/busybox.tar.bz2" \
+            | sha256sum --check
+          tar -xjf "$RUNNER_TEMP/busybox.tar.bz2" \
+            --strip-components=1 -C "$RUNNER_TEMP/busybox"
+
+      - name: Apply KiT BusyBox patches and configuration
+        run: |
+          patch --directory="$RUNNER_TEMP/busybox" -p1 \
+            < busybox/patches/0001-tls-use-bounded-key-block-and-safe-wget-timeout.patch
+          cp "configs/busybox-${BUSYBOX_VERSION}.config" \
+            "$RUNNER_TEMP/busybox/.config"
+          cd "$RUNNER_TEMP/busybox"
+          yes '' | make oldconfig
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+            --exclude=.git -cf - -C "$RUNNER_TEMP/busybox" . \
+            | gzip -n > "$RUNNER_TEMP/busybox-patched-source.tar.gz"
+
+      - name: Build statically linked BusyBox
+        run: |
+          make -C "$RUNNER_TEMP/busybox" -j2
+          test -x "$RUNNER_TEMP/busybox/busybox"
+          "$RUNNER_TEMP/busybox/busybox" bbconfig \
+            | grep -q '^CONFIG_STATIC=y$'
+          "$RUNNER_TEMP/busybox/busybox" bbconfig \
+            | grep -q '^CONFIG_TLS=y$'
+          "$RUNNER_TEMP/busybox/busybox" bbconfig \
+            | grep -q '^CONFIG_FEATURE_WGET_HTTPS=y$'
+
+      - name: Run local TLS regression tests
+        run: |
+          python3 tests/https/test_busybox_tls.py \
+            --busybox "$RUNNER_TEMP/busybox/busybox"
+
+      - name: Generate BusyBox SHA-256 checksum
+        run: |
+          cd "$RUNNER_TEMP/busybox"
+          sha256sum busybox > busybox.sha256
+
+      - name: Generate compliance bundle
+        run: |
+          python3 scripts/generate_compliance_bundle.py \
+            --project-root "$GITHUB_WORKSPACE" \
+            --output-dir "$RUNNER_TEMP/busybox/compliance" \
+            --profile busybox \
+            --busybox-source-archive "$RUNNER_TEMP/busybox-patched-source.tar.gz" \
+            --busybox-upstream-archive "$RUNNER_TEMP/busybox.tar.bz2" \
+            --busybox-version "$BUSYBOX_VERSION" \
+            --busybox-upstream-sha256 "$BUSYBOX_SHA256"
+
+      - name: Upload static BusyBox artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kit-busybox-1.37.0-static
+          path: |
+            ${{ runner.temp }}/busybox/busybox
+            ${{ runner.temp }}/busybox/busybox.sha256
+            ${{ runner.temp }}/busybox/compliance/**
+          retention-days: 14
