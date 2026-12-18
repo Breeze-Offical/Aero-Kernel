@@ -28,6 +28,15 @@ python3 "$PROJECT_DIR/scripts/stage_rootfs.py" \
     "$PROJECT_DIR/rootfs" "$ROOTFS_DIR"
 cp "$BUSYBOX_BIN" "$ROOTFS_DIR/bin/busybox"
 
+if [[ -n "${MODULE_STAGING:-}" ]]; then
+    if [[ ! -d "$MODULE_STAGING/lib/modules" ]]; then
+        echo "Error: MODULE_STAGING does not contain lib/modules."
+        exit 1
+    fi
+    mkdir -p "$ROOTFS_DIR/lib"
+    cp -a "$MODULE_STAGING/lib/modules" "$ROOTFS_DIR/lib/"
+fi
+
 while IFS= read -r applet; do
     [[ "$applet" == "busybox" ]] && continue
     ln -sfn busybox "$ROOTFS_DIR/bin/$applet"

@@ -123,6 +123,7 @@ jobs:
       - name: Build initramfs
         run: |
           BUSYBOX="$RUNNER_TEMP/busybox/busybox" \
+            MODULE_STAGING="$RUNNER_TEMP/kit-staging" \
             bash build-rootfs.sh
           test -s build/initramfs-KiT.img
 
@@ -132,6 +133,17 @@ jobs:
         run: |
           KERNEL_RELEASE="$(make -s -C kernel/source/linux kernelrelease)"
           scripts/test-qemu-boot.sh \
+            kernel/source/linux/arch/x86/boot/bzImage \
+            build/initramfs-KiT.img \
+            "$KERNEL_RELEASE"
+
+      - name: Run real VirtIO/ext4 storage test
+        env:
+          QEMU_STORAGE_TEST_WORK_DIR: ${{ runner.temp }}/qemu-storage
+        run: |
+          KERNEL_RELEASE="$(make -s -C kernel/source/linux kernelrelease)"
+          mkdir -p "$RUNNER_TEMP/qemu-storage"
+          scripts/test-qemu-storage.sh \
             kernel/source/linux/arch/x86/boot/bzImage \
             build/initramfs-KiT.img \
             "$KERNEL_RELEASE"
@@ -177,6 +189,8 @@ jobs:
             "$ARTIFACT_DIR/validation/"
           cp "$RUNNER_TEMP/qemu-boot/serial.log" \
             "$ARTIFACT_DIR/validation/qemu-serial.log"
+          cp "$RUNNER_TEMP/qemu-storage/storage-serial.log" \
+            "$ARTIFACT_DIR/validation/qemu-storage-serial.log"
           cp "$RUNNER_TEMP/qemu-gui-test/gui-serial.log" \
             "$ARTIFACT_DIR/validation/qemu-gui-serial.log"
           cp "$RUNNER_TEMP/qemu-gui-test/kit-uefi-gui.img" \
@@ -223,5 +237,16 @@ jobs:
             ${{ runner.temp }}/qemu-gui-test/grub.cfg
             ${{ runner.temp }}/qemu-gui-test/EFI/BOOT/BOOTX64.EFI
             ${{ runner.temp }}/qemu-gui-test/kit-uefi-gui.img
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload storage test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kit-qemu-storage-test-diagnostics
+          path: |
+            ${{ runner.temp }}/qemu-storage/storage-serial.log
+            ${{ runner.temp }}/qemu-storage/storage-test.img
           if-no-files-found: warn
           retention-days: 14

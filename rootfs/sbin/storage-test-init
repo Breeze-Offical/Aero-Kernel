@@ -1,0 +1,72 @@
+#!/bin/sh
+set -eu
+
+echo "KIT_STORAGE_TEST: starting"
+
+mkdir -p /proc /sys /dev /mnt
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+echo "KIT_STORAGE_TEST: loading VirtIO block modules"
+if modprobe virtio_pci; then
+    echo "KIT_STORAGE_TEST: virtio_pci loaded"
+else
+    echo "KIT_STORAGE_TEST: failed to load virtio_pci"
+    poweroff -f
+    exit 1
+fi
+
+if modprobe virtio_blk; then
+    echo "KIT_STORAGE_TEST: virtio_blk loaded"
+else
+    echo "KIT_STORAGE_TEST: failed to load virtio_blk"
+    poweroff -f
+    exit 1
+fi
+
+device=""
+attempt=0
+while [ "$attempt" -lt 30 ]; do
+    if [ -b /dev/vda ]; then
+        device=/dev/vda
+        break
+    fi
+    attempt=$((attempt + 1))
+    sleep 1
+done
+
+if [ -z "$device" ]; then
+    echo "KIT_STORAGE_TEST: /dev/vda was not detected"
+    poweroff -f
+    exit 1
+fi
+
+echo "KIT_STORAGE_TEST: detected $device"
+
+if mount -t ext4 "$device" /mnt; then
+    echo "KIT_STORAGE_TEST: ext4 mounted"
+else
+    echo "KIT_STORAGE_TEST: ext4 mount failed"
+    poweroff -f
+    exit 1
+fi
+
+echo "KiT QEMU storage write/readback test" > /mnt/storage-test.txt
+sync
+
+readback="$(cat /mnt/storage-test.txt)"
+if [ "$readback" = "KiT QEMU storage write/readback test" ]; then
+    echo "KIT_STORAGE_TEST: write/readback passed"
+else
+    echo "KIT_STORAGE_TEST: write/readback failed"
+    poweroff -f
+    exit 1
+fi
+
+sync
+umount /mnt
+echo "KIT_STORAGE_TEST: clean unmount passed"
+echo "KIT_STORAGE_TEST: PASS"
+echo "KIT_STORAGE_TEST: clean shutdown requested"
+poweroff -f

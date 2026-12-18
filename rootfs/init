@@ -1,2 +1,5 @@
 #!/bin/sh
+if grep -q 'kit.storage_test=1' /proc/cmdline; then
+    exec /sbin/storage-test-init
+fi
 exec /bin/busybox init
