@@ -53,13 +53,50 @@ cleanup_test_mount() {
 }
 
 test_cpu_smp() {
-    model="$(grep -m 1 -E '^(model name|Hardware)[[:space:]]*:' /proc/cpuinfo)"
-    processors="$(grep -c '^processor[[:space:]]*:' /proc/cpuinfo)"
-    online="$(cat /sys/devices/system/cpu/online 2>/dev/null)"
-    echo "CPU: $model"
+    cpuinfo_file="${KIT_QEMU_CPUINFO_FILE:-/proc/cpuinfo}"
+    cpu_online_file="${KIT_QEMU_CPU_ONLINE_FILE:-/sys/devices/system/cpu/online}"
+    model="$(grep -m 1 -E '^(model name|Hardware)[[:space:]]*:' "$cpuinfo_file" 2>/dev/null || true)"
+    processors="$(grep -c '^processor[[:space:]]*:' "$cpuinfo_file" 2>/dev/null || true)"
+    online="$(cat "$cpu_online_file" 2>/dev/null)" || {
+        echo "CPU online state is unavailable: $cpu_online_file"
+        return 1
+    }
+    echo "CPU: ${model:-unavailable}"
     echo "Online CPUs: $online ($processors detected)"
-    [ "$processors" -ge 2 ] || { echo "Fewer than two vCPUs detected"; return 1; }
-    [ -n "$online" ] || { echo "CPU online state is unavailable"; return 1; }
+    [ -n "$model" ] || { echo "CPU identification is unavailable in $cpuinfo_file"; return 1; }
+    case "$processors" in
+        ''|*[!0-9]*) echo "CPU count is unavailable in $cpuinfo_file"; return 1 ;;
+    esac
+    [ "$processors" -ge 2 ] || {
+        echo "Fewer than two vCPU entries were detected in $cpuinfo_file"
+        return 1
+    }
+    [ -n "$online" ] || { echo "CPU online state is empty: $cpu_online_file"; return 1; }
+    online_count="$(printf '%s\n' "$online" | awk -F, '
+        {
+            count = 0
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^[0-9]+$/) {
+                    count++
+                } else if ($i ~ /^[0-9]+-[0-9]+$/) {
+                    split($i, range, "-")
+                    if (range[2] < range[1])
+                        exit 1
+                    count += range[2] - range[1] + 1
+                } else {
+                    exit 1
+                }
+            }
+            print count
+        }
+    ')"
+    case "$online_count" in
+        ''|*[!0-9]*) echo "Could not parse online CPU list: $online"; return 1 ;;
+    esac
+    [ "$online_count" -ge 2 ] || {
+        echo "Fewer than two CPUs are online ($online_count online: $online)"
+        return 1
+    }
 }
 
 test_memory() {
@@ -196,36 +233,70 @@ test_graphics() {
 }
 
 test_module_dependencies() {
-    for module in blake2b_generic xxhash_generic crc32c_cryptoapi; do
-        modprobe "$module" || { echo "Could not load Btrfs soft dependency $module"; return 1; }
+    modules_file="${KIT_QEMU_PROC_MODULES_FILE:-/proc/modules}"
+    softdep_file="${KIT_QEMU_MODULES_SOFTDEP_FILE:-/lib/modules/$(uname -r)/modules.softdep}"
+    alias_file="${KIT_QEMU_MODULES_ALIAS_FILE:-/lib/modules/$(uname -r)/modules.alias}"
+    modprobe_bin="${KIT_QEMU_MODPROBE_BIN:-modprobe}"
+    rmmod_bin="${KIT_QEMU_RMMOD_BIN:-rmmod}"
+    btrfs_modules="btrfs xor zstd_compress raid6_pq blake2b_generic xxhash_generic crc32c_cryptoapi"
+
+    [ -r "$modules_file" ] || { echo "Could not read loaded module list: $modules_file"; return 1; }
+    [ -r "$softdep_file" ] || { echo "Btrfs softdep metadata is missing: $softdep_file"; return 1; }
+    [ -r "$alias_file" ] || { echo "Module alias metadata is missing: $alias_file"; return 1; }
+    for dependency in blake2b-256 sha256 xxhash64 crc32c; do
+        grep -Eq "^softdep[[:space:]]+btrfs[[:space:]]+pre:.*([[:space:]]|^)$dependency([[:space:]]|$)" \
+            "$softdep_file" || {
+            echo "Btrfs softdep pre-load entry is missing: $dependency"
+            return 1
+        }
     done
-    modprobe btrfs || { echo "modprobe btrfs failed"; return 1; }
-    for module in btrfs xor zstd_compress raid6_pq blake2b_generic xxhash_generic crc32c_cryptoapi; do
-        grep -q "^$module " /proc/modules || {
+
+    for mapping in "blake2b-256 blake2b_generic" "xxhash64 xxhash_generic" "crc32c crc32c_cryptoapi"; do
+        set -- $mapping
+        grep -Fqx "alias $1 $2" "$alias_file" || {
+            echo "Module alias is missing for Btrfs softdep $1 -> $2"
+            return 1
+        }
+    done
+
+    for module in btrfs raid6_pq zstd_compress xor crc32c_cryptoapi blake2b_generic xxhash_generic; do
+        if grep -q "^$module " "$modules_file"; then
+            "$rmmod_bin" "$module" || {
+                echo "Could not unload Btrfs dependency before testing softdep: $module"
+                return 1
+            }
+        fi
+    done
+    for module in $btrfs_modules; do
+        if grep -q "^$module " "$modules_file"; then
+            echo "Btrfs dependency remained loaded before modprobe: $module"
+            return 1
+        fi
+    done
+
+    "$modprobe_bin" btrfs || { echo "modprobe btrfs failed"; return 1; }
+    for module in $btrfs_modules; do
+        grep -q "^$module " "$modules_file" || {
             echo "Expected dependency $module was not loaded"
             return 1
         }
     done
-    echo "btrfs and its modules.dep/modules.softdep dependencies loaded"
+    echo "btrfs and its modules.dep/modules.softdep dependencies loaded from an unloaded state"
 
-    rmmod btrfs || { echo "Could not unload btrfs"; return 1; }
-    rmmod raid6_pq || { echo "Could not unload raid6_pq"; return 1; }
-    rmmod zstd_compress || { echo "Could not unload zstd_compress"; return 1; }
-    rmmod xor || { echo "Could not unload xor"; return 1; }
-    rmmod crc32c_cryptoapi || { echo "Could not unload crc32c_cryptoapi"; return 1; }
-    rmmod blake2b_generic || { echo "Could not unload blake2b_generic"; return 1; }
-    rmmod xxhash_generic || { echo "Could not unload xxhash_generic"; return 1; }
-    for module in btrfs xor zstd_compress raid6_pq blake2b_generic xxhash_generic crc32c_cryptoapi; do
-        grep -q "^$module " /proc/modules && {
+    for module in btrfs raid6_pq zstd_compress xor crc32c_cryptoapi blake2b_generic xxhash_generic; do
+        "$rmmod_bin" "$module" || { echo "Could not unload $module"; return 1; }
+    done
+    for module in $btrfs_modules; do
+        grep -q "^$module " "$modules_file" && {
             echo "$module remained loaded after removal"
             return 1
         }
     done
 
     for module in xfs f2fs; do
-        modprobe "$module" || { echo "modprobe $module failed"; return 1; }
-        grep -q "^$module " /proc/modules || { echo "$module did not load"; return 1; }
-        rmmod "$module" || { echo "Could not unload $module"; return 1; }
+        "$modprobe_bin" "$module" || { echo "modprobe $module failed"; return 1; }
+        grep -q "^$module " "$modules_file" || { echo "$module did not load"; return 1; }
+        "$rmmod_bin" "$module" || { echo "Could not unload $module"; return 1; }
         echo "$module loaded and unloaded successfully"
     done
 }

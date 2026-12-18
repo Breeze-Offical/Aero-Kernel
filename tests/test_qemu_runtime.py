@@ -1,3 +1,4 @@
+from contextlib import redirect_stderr, redirect_stdout
 import gzip
 import hashlib
 import importlib.util
@@ -11,6 +12,7 @@ import tarfile
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -271,6 +273,33 @@ class QemuRuntimeSafetyTests(unittest.TestCase):
         )
         self.assertIn(f"Artifact: {custom_artifact}", summary.read_text())
 
+    def test_cli_summary_records_resolved_custom_artifact_path(self):
+        artifact = self.base / "custom-kernel.tar.gz"
+        artifact.write_bytes(b"not a gzip tar archive")
+        run_root = self.base / "runs"
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        original_cwd = Path.cwd()
+        try:
+            os.chdir(self.base)
+            with (
+                mock.patch.object(runtime, "TEST_ROOT", run_root),
+                mock.patch.object(runtime.shutil, "which", return_value="/mock/tool"),
+                mock.patch.object(
+                    sys, "argv", ["test-qemu-runtime.py", artifact.name]
+                ),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                result = runtime.main()
+        finally:
+            os.chdir(original_cwd)
+
+        self.assertEqual(result, 1)
+        summaries = list(run_root.glob("*/summary.md"))
+        self.assertEqual(len(summaries), 1)
+        self.assertIn(f"Artifact: {artifact.resolve()}", summaries[0].read_text())
+
     def test_serial_parser_rejects_path_like_ids_before_writing_files(self):
         logs = self.base / "logs"
         logs.mkdir()
@@ -379,6 +408,228 @@ esac
                         expected_error,
                         (logs / "storage_ext2.log").read_text(),
                     )
+
+    def test_cpu_smp_requires_identification_and_two_online_cpus(self):
+        test_dir = self.base / "cpu-smp"
+        test_dir.mkdir()
+        cpuinfo_file = test_dir / "cpuinfo"
+        online_file = test_dir / "online"
+
+        def run_cpu_test(cpuinfo, online):
+            cpuinfo_file.write_text(cpuinfo, encoding="utf-8")
+            online_file.write_text(online, encoding="utf-8")
+            environment = dict(os.environ)
+            environment.update(
+                {
+                    "KIT_QEMU_RUNTIME_LIBRARY_ONLY": "1",
+                    "KIT_QEMU_RUNTIME_LOG_DIR": str(test_dir / "logs"),
+                    "KIT_QEMU_CPUINFO_FILE": str(cpuinfo_file),
+                    "KIT_QEMU_CPU_ONLINE_FILE": str(online_file),
+                }
+            )
+            return subprocess.run(
+                [
+                    "sh",
+                    "-c",
+                    '. "$1"; test_cpu_smp',
+                    "sh",
+                    str(SCRIPTS / "qemu-runtime-tests.sh"),
+                ],
+                capture_output=True,
+                text=True,
+                env=environment,
+                check=False,
+            )
+
+        two_cpu_info = (
+            "processor : 0\nmodel name : KiT test CPU\n"
+            "processor : 1\nmodel name : KiT test CPU\n"
+        )
+        valid = run_cpu_test(two_cpu_info, "0-1\n")
+        self.assertEqual(valid.returncode, 0, valid.stdout + valid.stderr)
+
+        missing_identity = run_cpu_test(
+            "processor : 0\nprocessor : 1\n",
+            "0-1\n",
+        )
+        self.assertNotEqual(missing_identity.returncode, 0)
+        self.assertIn("CPU identification is unavailable", missing_identity.stdout)
+
+        one_online = run_cpu_test(two_cpu_info, "0\n")
+        self.assertNotEqual(one_online.returncode, 0)
+        self.assertIn("Fewer than two CPUs are online", one_online.stdout)
+
+        malformed_online = run_cpu_test(two_cpu_info, "0,invalid\n")
+        self.assertNotEqual(malformed_online.returncode, 0)
+        self.assertIn("Could not parse online CPU list", malformed_online.stdout)
+
+    def test_btrfs_softdeps_are_loaded_by_modprobe_from_unloaded_state(self):
+        test_dir = self.base / "btrfs-softdeps"
+        test_dir.mkdir()
+        softdep_file = test_dir / "modules.softdep"
+        softdep_file.write_text(
+            "softdep btrfs pre: blake2b-256\n"
+            "softdep btrfs pre: sha256\n"
+            "softdep btrfs pre: xxhash64\n"
+            "softdep btrfs pre: crc32c\n",
+            encoding="utf-8",
+        )
+        alias_file = test_dir / "modules.alias"
+        alias_file.write_text(
+            "alias blake2b-256 blake2b_generic\n"
+            "alias xxhash64 xxhash_generic\n"
+            "alias crc32c crc32c_cryptoapi\n",
+            encoding="utf-8",
+        )
+        modules_file = test_dir / "modules"
+        btrfs_modules = (
+            "btrfs",
+            "xor",
+            "zstd_compress",
+            "raid6_pq",
+            "blake2b_generic",
+            "xxhash_generic",
+            "crc32c_cryptoapi",
+        )
+        modules_file.write_text(
+            "".join(f"{module} 0 0 - Live 0x0\n" for module in btrfs_modules),
+            encoding="utf-8",
+        )
+        modules_at_load = test_dir / "modules-at-btrfs-load"
+        calls = test_dir / "modprobe-calls"
+        fake_modprobe = test_dir / "modprobe"
+        fake_modprobe.write_text(
+            """#!/bin/sh
+printf '%s\\n' "$1" >> "$KIT_QEMU_MODPROBE_LOG"
+case "$1" in
+    btrfs)
+        cp "$KIT_QEMU_PROC_MODULES_FILE" "$KIT_QEMU_MODULES_AT_BTRFS_LOAD"
+        for module in btrfs xor zstd_compress raid6_pq blake2b_generic xxhash_generic crc32c_cryptoapi; do
+            printf '%s 0 0 - Live 0x0\\n' "$module" >> "$KIT_QEMU_PROC_MODULES_FILE"
+        done
+        ;;
+    xfs|f2fs)
+        printf '%s 0 0 - Live 0x0\\n' "$1" >> "$KIT_QEMU_PROC_MODULES_FILE"
+        ;;
+    *) exit 1 ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        fake_modprobe.chmod(0o755)
+        fake_rmmod = test_dir / "rmmod"
+        fake_rmmod.write_text(
+            """#!/bin/sh
+awk -v module="$1" '$1 != module' "$KIT_QEMU_PROC_MODULES_FILE" > "$KIT_QEMU_PROC_MODULES_FILE.tmp" &&
+    mv "$KIT_QEMU_PROC_MODULES_FILE.tmp" "$KIT_QEMU_PROC_MODULES_FILE"
+""",
+            encoding="utf-8",
+        )
+        fake_rmmod.chmod(0o755)
+        environment = dict(os.environ)
+        environment.update(
+            {
+                "KIT_QEMU_RUNTIME_LIBRARY_ONLY": "1",
+                "KIT_QEMU_RUNTIME_LOG_DIR": str(test_dir / "logs"),
+                "KIT_QEMU_PROC_MODULES_FILE": str(modules_file),
+                "KIT_QEMU_MODULES_SOFTDEP_FILE": str(softdep_file),
+                "KIT_QEMU_MODULES_ALIAS_FILE": str(alias_file),
+                "KIT_QEMU_MODPROBE_BIN": str(fake_modprobe),
+                "KIT_QEMU_RMMOD_BIN": str(fake_rmmod),
+                "KIT_QEMU_MODPROBE_LOG": str(calls),
+                "KIT_QEMU_MODULES_AT_BTRFS_LOAD": str(modules_at_load),
+            }
+        )
+        result = subprocess.run(
+            [
+                "sh",
+                "-c",
+                '. "$1"; test_module_dependencies',
+                "sh",
+                str(SCRIPTS / "qemu-runtime-tests.sh"),
+            ],
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(modules_at_load.read_text(), "")
+        self.assertEqual(calls.read_text().splitlines(), ["btrfs", "xfs", "f2fs"])
+        self.assertEqual(modules_file.read_text(), "")
+        self.assertIn("loaded from an unloaded state", result.stdout)
+
+    def test_btrfs_softdep_or_alias_metadata_failure_prevents_modprobe(self):
+        softdeps = (
+            "softdep btrfs pre: blake2b-256\n"
+            "softdep btrfs pre: sha256\n"
+            "softdep btrfs pre: xxhash64\n"
+        )
+        aliases = (
+            "alias blake2b-256 blake2b_generic\n"
+            "alias xxhash64 xxhash_generic\n"
+            "alias crc32c crc32c_cryptoapi\n"
+        )
+        cases = (
+            (softdeps, aliases, "crc32c"),
+            (
+                softdeps + "softdep btrfs pre: crc32c\n",
+                "alias blake2b-256 blake2b_generic\nalias crc32c crc32c_cryptoapi\n",
+                "xxhash64",
+            ),
+        )
+        for index, (softdep_data, alias_data, expected_error) in enumerate(cases):
+            with self.subTest(expected_error=expected_error):
+                test_dir = self.base / f"btrfs-metadata-{index}"
+                test_dir.mkdir()
+                softdep_file = test_dir / "modules.softdep"
+                softdep_file.write_text(softdep_data, encoding="utf-8")
+                alias_file = test_dir / "modules.alias"
+                alias_file.write_text(alias_data, encoding="utf-8")
+                modules_file = test_dir / "modules"
+                modules_file.write_text("", encoding="utf-8")
+                calls = test_dir / "modprobe-calls"
+                fake_modprobe = test_dir / "modprobe"
+                fake_modprobe.write_text(
+                    "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$KIT_QEMU_MODPROBE_LOG\"\n",
+                    encoding="utf-8",
+                )
+                fake_modprobe.chmod(0o755)
+                fake_rmmod = test_dir / "rmmod"
+                fake_rmmod.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                fake_rmmod.chmod(0o755)
+                environment = dict(os.environ)
+                environment.update(
+                    {
+                        "KIT_QEMU_RUNTIME_LIBRARY_ONLY": "1",
+                        "KIT_QEMU_RUNTIME_LOG_DIR": str(test_dir / "logs"),
+                        "KIT_QEMU_PROC_MODULES_FILE": str(modules_file),
+                        "KIT_QEMU_MODULES_SOFTDEP_FILE": str(softdep_file),
+                        "KIT_QEMU_MODULES_ALIAS_FILE": str(alias_file),
+                        "KIT_QEMU_MODPROBE_BIN": str(fake_modprobe),
+                        "KIT_QEMU_RMMOD_BIN": str(fake_rmmod),
+                        "KIT_QEMU_MODPROBE_LOG": str(calls),
+                    }
+                )
+                result = subprocess.run(
+                    [
+                        "sh",
+                        "-c",
+                        '. "$1"; test_module_dependencies',
+                        "sh",
+                        str(SCRIPTS / "qemu-runtime-tests.sh"),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=environment,
+                    check=False,
+                )
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected_error, result.stdout)
+                self.assertFalse(calls.exists())
+                self.assertEqual(modules_file.read_text(), "")
 
     def test_artifact_validation_checks_checksum_of_unread_members(self):
         archive_path = self._checksum_archive(
