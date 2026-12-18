@@ -12,9 +12,25 @@ import sys
 import tempfile
 
 
-_PASSWORD_HASH_RE = re.compile(r"\$[A-Za-z0-9_-]+\$[A-Za-z0-9./=,_-]+(?:\$[A-Za-z0-9./=,_-]+)*\Z")
+_SHA_CRYPT_HASH_RE = re.compile(
+    r"\$(?P<algorithm>[56])\$"
+    r"(?:rounds=(?P<rounds>[0-9]{1,9})\$)?"
+    r"(?P<salt>[./0-9A-Za-z]{1,16})\$"
+    r"(?P<digest>[./0-9A-Za-z]+)\Z"
+)
+_SHA_CRYPT_DIGEST_LENGTHS = {"5": 43, "6": 86}
 _DEV_CONSOLE = "tty0::respawn:/bin/cttyhack /bin/sh"
 _RELEASE_CONSOLE = "tty0::respawn:/bin/cttyhack /bin/login"
+
+
+def _is_supported_password_hash(value: str) -> bool:
+    match = _SHA_CRYPT_HASH_RE.fullmatch(value)
+    if match is None:
+        return False
+    if len(match.group("digest")) != _SHA_CRYPT_DIGEST_LENGTHS[match.group("algorithm")]:
+        return False
+    rounds = match.group("rounds")
+    return rounds is None or 1000 <= int(rounds) <= 999_999_999
 
 
 def _read_regular_file(path: Path) -> str:
@@ -45,9 +61,9 @@ def configure_console(
     if mode not in {"development", "release"}:
         raise ValueError("console mode must be 'development' or 'release'")
     if mode == "release":
-        if root_password_hash is None or _PASSWORD_HASH_RE.fullmatch(root_password_hash) is None:
+        if root_password_hash is None or not _is_supported_password_hash(root_password_hash):
             raise ValueError(
-                "release console requires a valid password hash via "
+                "release console requires a valid SHA-256 or SHA-512 crypt hash via "
                 "KIT_ROOT_PASSWORD_HASH"
             )
     elif root_password_hash is not None:

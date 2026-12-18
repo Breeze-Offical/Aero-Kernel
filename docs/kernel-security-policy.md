@@ -75,6 +75,7 @@ the staged initramfs explicitly:
   default for local development and QEMU CI. The locked root password does not protect
   this shell.
 - `KIT_CONSOLE_MODE=release` starts BusyBox `login` and requires
+  a supported SHA-256 (`$5$`) or SHA-512 (`$6$`) crypt hash in
   `KIT_ROOT_PASSWORD_HASH` to populate the staged root shadow entry. Release mode
   fails the initramfs build if the hash is absent or malformed; no password hash is
   committed to the repository.

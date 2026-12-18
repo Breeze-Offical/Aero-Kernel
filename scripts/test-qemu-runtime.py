@@ -48,6 +48,8 @@ TESTS = [
     ("filesystem_f2fs_mount", "F2FS mount operation"),
     ("stability", "Kernel log stability and driver diagnostics"),
 ]
+TEST_IDS = frozenset(test_id for test_id, _ in TESTS)
+TEST_STATUSES = frozenset({"PASS", "FAIL", "SKIPPED"})
 
 
 class SuiteError(RuntimeError):
@@ -145,6 +147,16 @@ def validate_artifact_archive(
         raise SuiteError(
             f"SHA256SUMS coverage mismatch (missing={missing}, extra={extra})"
         )
+    for path in sorted(regular_paths):
+        stream = archive.extractfile(members[path])
+        if stream is None:
+            raise SuiteError(f"Could not read artifact member {path}")
+        digest = hashlib.sha256()
+        with stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != manifest[path]:
+            raise SuiteError(f"SHA-256 mismatch for artifact member {path}")
     return manifest, legacy_links
 
 
@@ -490,24 +502,35 @@ def parse_serial(serial_path: Path, logs_dir: Path) -> tuple[dict[str, tuple[str
     complete = False
 
     def save_segment(test_id: str, segment: list[str]) -> None:
+        if test_id not in TEST_IDS:
+            raise SuiteError(f"Unknown guest test ID: {test_id!r}")
         (logs_dir / f"{test_id}.serial.log").write_text("\n".join(segment) + "\n", encoding="utf-8")
 
     for line in lines:
         if line.startswith("TEST_BEGIN|"):
-            if current_test:
-                save_segment(current_test, test_lines)
-            current_test = line.split("|", 1)[1]
+            if current_test is not None:
+                raise SuiteError(f"Guest began {line!r} before finishing {current_test!r}")
+            test_id = line[len("TEST_BEGIN|") :]
+            if test_id not in TEST_IDS or test_id in results:
+                raise SuiteError(f"Unknown or duplicate guest test ID: {test_id!r}")
+            current_test = test_id
             test_lines = [line]
             continue
         if current_test:
             test_lines.append(line)
         if line.startswith("TEST_RESULT|"):
             parts = line.split("|", 3)
-            if len(parts) == 4:
-                results[parts[1]] = (parts[2], parts[3])
-                save_segment(parts[1], test_lines)
-                current_test = None
-                test_lines = []
+            if len(parts) != 4:
+                raise SuiteError(f"Malformed guest test result: {line!r}")
+            test_id, status, reason = parts[1:]
+            if test_id not in TEST_IDS or status not in TEST_STATUSES:
+                raise SuiteError(f"Unknown guest test ID or status: {line!r}")
+            if current_test != test_id:
+                raise SuiteError(f"Guest result does not match the active test: {line!r}")
+            results[test_id] = (status, reason)
+            save_segment(test_id, test_lines)
+            current_test = None
+            test_lines = []
         if line.startswith("QEMU_RUNTIME_SUITE_COMPLETE|"):
             complete = line.endswith("|0")
     if current_test:
@@ -668,6 +691,7 @@ def main() -> int:
             ("btrfs", "btrfs.raw", "256M", "mkfs.btrfs", ["-f"]),
             ("xfs", "xfs.raw", "512M", "mkfs.xfs", ["-f"]),
             ("f2fs", "f2fs.raw", "512M", "mkfs.f2fs", ["-f"]),
+            ("vfat", "vfat.raw", "128M", None, []),
         ]
         prepared_filesystems: set[str] = set()
         for filesystem, filename, size, formatter_name, formatter_args in filesystem_disks:
@@ -676,7 +700,7 @@ def main() -> int:
                 ["qemu-img", "create", "-f", "raw", str(disk), size],
                 log=logs_dir / f"disk-create-{filesystem}.log",
             )
-            formatter = shutil.which(formatter_name)
+            formatter = shutil.which(formatter_name) if formatter_name else None
             if formatter:
                 run_checked(
                     [formatter, *formatter_args, str(disk)],

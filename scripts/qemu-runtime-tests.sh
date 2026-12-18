@@ -3,14 +3,16 @@
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export PATH
 
-LOG_DIR=/tmp/qemu-runtime-test-logs
+PROC_MOUNTS="${KIT_QEMU_PROC_MOUNTS:-/proc/mounts}"
+UMOUNT_BIN="${KIT_QEMU_UMOUNT_BIN:-umount}"
+LOG_DIR="${KIT_QEMU_RUNTIME_LOG_DIR:-/tmp/qemu-runtime-test-logs}"
 mkdir -p "$LOG_DIR"
 SKIP_REASON=
 
 assert_disposable_virtio_disk() {
     disk="$1"
     case "$disk" in
-        /dev/vda|/dev/vdb|/dev/vdc|/dev/vdd) ;;
+        /dev/vda|/dev/vdb|/dev/vdc|/dev/vdd|/dev/vde) ;;
         *) echo "Refusing unexpected test disk path: $disk"; return 1 ;;
     esac
     [ -b "$disk" ] || { echo "Disposable block device is missing: $disk"; return 1; }
@@ -25,6 +27,29 @@ assert_disposable_virtio_disk() {
         */virtio[0-9]*) ;;
         *) echo "Refusing to format non-VirtIO device $disk ($resolved)"; return 1 ;;
     esac
+}
+
+mount_is_active() {
+    target="$1"
+    while IFS=' ' read -r source mounted rest; do
+        [ "$mounted" = "$target" ] && return 0
+    done < "$PROC_MOUNTS"
+    return 1
+}
+
+cleanup_test_mount() {
+    target="$1"
+    if ! mount_is_active "$target"; then
+        return 0
+    fi
+    "$UMOUNT_BIN" "$target" || {
+        echo "Could not unmount test mountpoint: $target"
+        return 1
+    }
+    if mount_is_active "$target"; then
+        echo "Test mountpoint remains mounted after umount: $target"
+        return 1
+    fi
 }
 
 test_cpu_smp() {
@@ -75,16 +100,23 @@ test_storage_ext2() {
     modprobe virtio_blk || { echo "Could not load virtio_blk"; return 1; }
     assert_disposable_virtio_disk /dev/vda || return 1
     mkfs.ext2 /dev/vda || { echo "BusyBox mkfs.ext2 failed"; return 1; }
-    mkdir -p /mnt/kit-test
-    mount -t ext2 /dev/vda /mnt/kit-test || { echo "Could not mount ext2 on /dev/vda"; return 1; }
-    printf '%s\n' 'KiT disposable ext2 readback' > /mnt/kit-test/readback.txt
-    printf '%s\n' 'KiT disposable ext2 readback' > /tmp/ext2-expected.txt
-    cmp -s /mnt/kit-test/readback.txt /tmp/ext2-expected.txt || {
-        umount /mnt/kit-test
+    mount_dir=/mnt/kit-test-ext2
+    mkdir -p "$mount_dir"
+    mount -t ext2 /dev/vda "$mount_dir" || { echo "Could not mount ext2 on /dev/vda"; return 1; }
+    mount_is_active "$mount_dir" || { echo "ext2 mount did not become active"; return 1; }
+    printf '%s\n' 'KiT disposable ext2 readback' > "$mount_dir/readback.txt" || {
+        echo "Could not write ext2 readback file"
+        return 1
+    }
+    printf '%s\n' 'KiT disposable ext2 readback' > /tmp/ext2-expected.txt || {
+        echo "Could not write ext2 expected file"
+        return 1
+    }
+    cmp -s "$mount_dir/readback.txt" /tmp/ext2-expected.txt || {
         echo "ext2 readback did not match"
         return 1
     }
-    umount /mnt/kit-test || { echo "Could not unmount ext2 filesystem"; return 1; }
+    cleanup_test_mount "$mount_dir" || return 1
     rm -f /tmp/ext2-expected.txt
     echo "Formatted, mounted, wrote, read back, and unmounted ext2"
 }
@@ -92,18 +124,25 @@ test_storage_ext2() {
 test_vfat() {
     modprobe virtio_blk || { echo "Could not load virtio_blk"; return 1; }
     modprobe vfat || { echo "Could not load vfat"; return 1; }
-    assert_disposable_virtio_disk /dev/vda || return 1
-    mkfs.vfat /dev/vda || { echo "BusyBox mkfs.vfat failed"; return 1; }
-    mkdir -p /mnt/kit-test
-    mount -t vfat /dev/vda /mnt/kit-test || { echo "Could not mount vfat on /dev/vda"; return 1; }
-    printf '%s\n' 'KiT disposable VFAT readback' > /mnt/kit-test/readback.txt
-    printf '%s\n' 'KiT disposable VFAT readback' > /tmp/vfat-expected.txt
-    cmp -s /mnt/kit-test/readback.txt /tmp/vfat-expected.txt || {
-        umount /mnt/kit-test
+    assert_disposable_virtio_disk /dev/vde || return 1
+    mkfs.vfat /dev/vde || { echo "BusyBox mkfs.vfat failed"; return 1; }
+    mount_dir=/mnt/kit-test-vfat
+    mkdir -p "$mount_dir"
+    mount -t vfat /dev/vde "$mount_dir" || { echo "Could not mount vfat on /dev/vde"; return 1; }
+    mount_is_active "$mount_dir" || { echo "VFAT mount did not become active"; return 1; }
+    printf '%s\n' 'KiT disposable VFAT readback' > "$mount_dir/readback.txt" || {
+        echo "Could not write VFAT readback file"
+        return 1
+    }
+    printf '%s\n' 'KiT disposable VFAT readback' > /tmp/vfat-expected.txt || {
+        echo "Could not write VFAT expected file"
+        return 1
+    }
+    cmp -s "$mount_dir/readback.txt" /tmp/vfat-expected.txt || {
         echo "VFAT readback did not match"
         return 1
     }
-    umount /mnt/kit-test || { echo "Could not unmount vfat filesystem"; return 1; }
+    cleanup_test_mount "$mount_dir" || return 1
     rm -f /tmp/vfat-expected.txt
     echo "Formatted, mounted, wrote, read back, and unmounted vfat"
 }
@@ -214,16 +253,23 @@ test_btrfs() {
         modprobe "$module" || { echo "Could not load Btrfs checksum module $module"; return 1; }
     done
     modprobe btrfs || { echo "Could not load btrfs"; return 1; }
-    mkdir -p /mnt/kit-test
-    mount -t btrfs /dev/vdb /mnt/kit-test || { echo "Could not mount Btrfs on /dev/vdb"; return 1; }
-    printf '%s\n' 'KiT disposable Btrfs readback' > /mnt/kit-test/readback.txt
-    printf '%s\n' 'KiT disposable Btrfs readback' > /tmp/btrfs-expected.txt
-    cmp -s /mnt/kit-test/readback.txt /tmp/btrfs-expected.txt || {
-        umount /mnt/kit-test
+    mount_dir=/mnt/kit-test-btrfs
+    mkdir -p "$mount_dir"
+    mount -t btrfs /dev/vdb "$mount_dir" || { echo "Could not mount Btrfs on /dev/vdb"; return 1; }
+    mount_is_active "$mount_dir" || { echo "Btrfs mount did not become active"; return 1; }
+    printf '%s\n' 'KiT disposable Btrfs readback' > "$mount_dir/readback.txt" || {
+        echo "Could not write Btrfs readback file"
+        return 1
+    }
+    printf '%s\n' 'KiT disposable Btrfs readback' > /tmp/btrfs-expected.txt || {
+        echo "Could not write Btrfs expected file"
+        return 1
+    }
+    cmp -s "$mount_dir/readback.txt" /tmp/btrfs-expected.txt || {
         echo "Btrfs readback did not match"
         return 1
     }
-    umount /mnt/kit-test || { echo "Could not unmount Btrfs filesystem"; return 1; }
+    cleanup_test_mount "$mount_dir" || return 1
     rm -f /tmp/btrfs-expected.txt
     echo "Mounted Btrfs image, wrote and read back data, and unmounted"
 }
@@ -235,16 +281,23 @@ test_xfs_mount() {
     }
     assert_disposable_virtio_disk /dev/vdc || return 1
     modprobe xfs || { echo "Could not load xfs"; return 1; }
-    mkdir -p /mnt/kit-test
-    mount -t xfs /dev/vdc /mnt/kit-test || { echo "Could not mount XFS on /dev/vdc"; return 1; }
-    printf '%s\n' 'KiT disposable XFS readback' > /mnt/kit-test/readback.txt
-    printf '%s\n' 'KiT disposable XFS readback' > /tmp/xfs-expected.txt
-    cmp -s /mnt/kit-test/readback.txt /tmp/xfs-expected.txt || {
-        umount /mnt/kit-test
+    mount_dir=/mnt/kit-test-xfs
+    mkdir -p "$mount_dir"
+    mount -t xfs /dev/vdc "$mount_dir" || { echo "Could not mount XFS on /dev/vdc"; return 1; }
+    mount_is_active "$mount_dir" || { echo "XFS mount did not become active"; return 1; }
+    printf '%s\n' 'KiT disposable XFS readback' > "$mount_dir/readback.txt" || {
+        echo "Could not write XFS readback file"
+        return 1
+    }
+    printf '%s\n' 'KiT disposable XFS readback' > /tmp/xfs-expected.txt || {
+        echo "Could not write XFS expected file"
+        return 1
+    }
+    cmp -s "$mount_dir/readback.txt" /tmp/xfs-expected.txt || {
         echo "XFS readback did not match"
         return 1
     }
-    umount /mnt/kit-test || { echo "Could not unmount XFS"; return 1; }
+    cleanup_test_mount "$mount_dir" || return 1
     rm -f /tmp/xfs-expected.txt
     echo "Mounted XFS image, wrote and read back data, and unmounted"
 }
@@ -256,16 +309,23 @@ test_f2fs_mount() {
     }
     assert_disposable_virtio_disk /dev/vdd || return 1
     modprobe f2fs || { echo "Could not load f2fs"; return 1; }
-    mkdir -p /mnt/kit-test
-    mount -t f2fs /dev/vdd /mnt/kit-test || { echo "Could not mount F2FS on /dev/vdd"; return 1; }
-    printf '%s\n' 'KiT disposable F2FS readback' > /mnt/kit-test/readback.txt
-    printf '%s\n' 'KiT disposable F2FS readback' > /tmp/f2fs-expected.txt
-    cmp -s /mnt/kit-test/readback.txt /tmp/f2fs-expected.txt || {
-        umount /mnt/kit-test
+    mount_dir=/mnt/kit-test-f2fs
+    mkdir -p "$mount_dir"
+    mount -t f2fs /dev/vdd "$mount_dir" || { echo "Could not mount F2FS on /dev/vdd"; return 1; }
+    mount_is_active "$mount_dir" || { echo "F2FS mount did not become active"; return 1; }
+    printf '%s\n' 'KiT disposable F2FS readback' > "$mount_dir/readback.txt" || {
+        echo "Could not write F2FS readback file"
+        return 1
+    }
+    printf '%s\n' 'KiT disposable F2FS readback' > /tmp/f2fs-expected.txt || {
+        echo "Could not write F2FS expected file"
+        return 1
+    }
+    cmp -s "$mount_dir/readback.txt" /tmp/f2fs-expected.txt || {
         echo "F2FS readback did not match"
         return 1
     }
-    umount /mnt/kit-test || { echo "Could not unmount F2FS"; return 1; }
+    cleanup_test_mount "$mount_dir" || return 1
     rm -f /tmp/f2fs-expected.txt
     echo "Mounted F2FS image, wrote and read back data, and unmounted"
 }
@@ -307,6 +367,17 @@ run_test() {
     echo "TEST_BEGIN|$id"
     "$function" > "$output" 2>&1
     result=$?
+    mount_dir=
+    case "$id" in
+        storage_ext2) mount_dir=/mnt/kit-test-ext2 ;;
+        filesystem_vfat) mount_dir=/mnt/kit-test-vfat ;;
+        filesystem_btrfs) mount_dir=/mnt/kit-test-btrfs ;;
+        filesystem_xfs_mount) mount_dir=/mnt/kit-test-xfs ;;
+        filesystem_f2fs_mount) mount_dir=/mnt/kit-test-f2fs ;;
+    esac
+    if [ -n "$mount_dir" ]; then
+        cleanup_test_mount "$mount_dir" >> "$output" 2>&1 || result=1
+    fi
     cat "$output"
 
     if [ "$result" -eq 0 ]; then
@@ -322,17 +393,19 @@ run_test() {
     echo "TEST_RESULT|$id|$status|$reason"
 }
 
-echo "KiT runtime suite: $(uname -r)"
-run_test cpu_smp test_cpu_smp
-run_test memory test_memory
-run_test virtio_blk test_virtio_blk
-run_test storage_ext2 test_storage_ext2
-run_test network test_network
-run_test graphics test_graphics
-run_test module_dependencies test_module_dependencies
-run_test filesystem_registration test_filesystem_registration
-run_test filesystem_vfat test_vfat
-run_test filesystem_btrfs test_btrfs
-run_test filesystem_xfs_mount test_xfs_mount
-run_test filesystem_f2fs_mount test_f2fs_mount
-run_test stability test_stability
+if [ "${KIT_QEMU_RUNTIME_LIBRARY_ONLY:-0}" != 1 ]; then
+    echo "KiT runtime suite: $(uname -r)"
+    run_test cpu_smp test_cpu_smp
+    run_test memory test_memory
+    run_test virtio_blk test_virtio_blk
+    run_test storage_ext2 test_storage_ext2
+    run_test network test_network
+    run_test graphics test_graphics
+    run_test module_dependencies test_module_dependencies
+    run_test filesystem_registration test_filesystem_registration
+    run_test filesystem_vfat test_vfat
+    run_test filesystem_btrfs test_btrfs
+    run_test filesystem_xfs_mount test_xfs_mount
+    run_test filesystem_f2fs_mount test_f2fs_mount
+    run_test stability test_stability
+fi

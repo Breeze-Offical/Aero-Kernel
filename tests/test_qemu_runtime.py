@@ -2,8 +2,10 @@ import gzip
 import hashlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -62,6 +64,26 @@ class QemuRuntimeSafetyTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def _checksum_archive(self, members, manifest_data=None):
+        archive_path = self.base / "artifact.tar"
+        if manifest_data is None:
+            checksums = {}
+            for path, data in members:
+                normalized = path.removeprefix("./")
+                checksums.setdefault(normalized, hashlib.sha256(data).hexdigest())
+            manifest_data = "".join(
+                f"{digest}  ./{path}\n" for path, digest in sorted(checksums.items())
+            ).encode()
+        with tarfile.open(archive_path, "w") as archive:
+            for path, data in members:
+                info = tarfile.TarInfo(path)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            info = tarfile.TarInfo("./SHA256SUMS")
+            info.size = len(manifest_data)
+            archive.addfile(info, io.BytesIO(manifest_data))
+        return archive_path
 
     def _module_archive(self, unsafe_dependency=None, *, extra_members=()):
         archive_path = self.base / "modules.tar"
@@ -248,6 +270,185 @@ class QemuRuntimeSafetyTests(unittest.TestCase):
             [],
         )
         self.assertIn(f"Artifact: {custom_artifact}", summary.read_text())
+
+    def test_serial_parser_rejects_path_like_ids_before_writing_files(self):
+        logs = self.base / "logs"
+        logs.mkdir()
+        outside = self.base / "victim.serial.log"
+        serial = self.base / "serial.log"
+
+        for test_id in ("../victim", str(self.base / "victim")):
+            serial.write_text(f"TEST_BEGIN|{test_id}\n", encoding="utf-8")
+            with self.subTest(test_id=test_id), self.assertRaises(runtime.SuiteError):
+                runtime.parse_serial(serial, logs)
+            self.assertFalse(outside.exists())
+
+    def test_serial_parser_rejects_unknown_malformed_and_mismatched_markers(self):
+        logs = self.base / "logs"
+        logs.mkdir()
+        serial = self.base / "serial.log"
+        bad_transcripts = (
+            "TEST_BEGIN|unknown_test\n",
+            "TEST_BEGIN|cpu_smp\nTEST_RESULT|../../escape|PASS|done\n",
+            "TEST_BEGIN|cpu_smp\nTEST_RESULT|cpu_smp|UNKNOWN|done\n",
+            "TEST_BEGIN|cpu_smp\nTEST_RESULT|cpu_smp\n",
+        )
+        for transcript in bad_transcripts:
+            serial.write_text(transcript, encoding="utf-8")
+            with self.subTest(transcript=transcript), self.assertRaises(runtime.SuiteError):
+                runtime.parse_serial(serial, logs)
+        self.assertFalse((self.base / "escape.serial.log").exists())
+
+    def test_serial_parser_accepts_only_known_complete_test_ids(self):
+        logs = self.base / "logs"
+        logs.mkdir()
+        serial = self.base / "serial.log"
+        serial.write_text(
+            "TEST_BEGIN|cpu_smp\nCPU info\nTEST_RESULT|cpu_smp|PASS|completed\n"
+            "QEMU_RUNTIME_SUITE_COMPLETE|0\n",
+            encoding="utf-8",
+        )
+        results, complete = runtime.parse_serial(serial, logs)
+        self.assertEqual(results["cpu_smp"], ("PASS", "completed"))
+        self.assertTrue(complete)
+        self.assertIn("CPU info", (logs / "cpu_smp.serial.log").read_text())
+
+    def test_filesystem_cleanup_failure_marks_test_failed(self):
+        mounts = self.base / "mounts"
+        mounts.write_text(
+            "/dev/vda /mnt/kit-test-ext2 ext2 rw,relatime 0 0\n",
+            encoding="utf-8",
+        )
+        fake_umount = self.base / "fake-umount"
+        fake_umount.write_text(
+            """#!/bin/sh
+case "$UMOUNT_MODE" in
+    fail) exit 1 ;;
+    no-op) exit 0 ;;
+    success) : > "$KIT_QEMU_PROC_MOUNTS" ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        fake_umount.chmod(0o755)
+        logs = self.base / "logs"
+        command = (
+            '. "$1"; fake_test() { return 0; }; '
+            "run_test storage_ext2 fake_test"
+        )
+
+        for mode, expected_status in (
+            ("fail", "FAIL"),
+            ("no-op", "FAIL"),
+            ("success", "PASS"),
+        ):
+            with self.subTest(mode=mode):
+                mounts.write_text(
+                    "/dev/vda /mnt/kit-test-ext2 ext2 rw,relatime 0 0\n",
+                    encoding="utf-8",
+                )
+                environment = dict(os.environ)
+                environment.update(
+                    {
+                        "KIT_QEMU_RUNTIME_LIBRARY_ONLY": "1",
+                        "KIT_QEMU_PROC_MOUNTS": str(mounts),
+                        "KIT_QEMU_UMOUNT_BIN": str(fake_umount),
+                        "KIT_QEMU_RUNTIME_LOG_DIR": str(logs),
+                        "UMOUNT_MODE": mode,
+                    }
+                )
+                result = subprocess.run(
+                    ["sh", "-c", command, "sh", str(SCRIPTS / "qemu-runtime-tests.sh")],
+                    capture_output=True,
+                    text=True,
+                    env=environment,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(
+                    f"TEST_RESULT|storage_ext2|{expected_status}|",
+                    result.stdout,
+                )
+                if mode != "success":
+                    expected_error = (
+                        "Could not unmount test mountpoint"
+                        if mode == "fail"
+                        else "remains mounted after umount"
+                    )
+                    self.assertIn(
+                        expected_error,
+                        (logs / "storage_ext2.log").read_text(),
+                    )
+
+    def test_artifact_validation_checks_checksum_of_unread_members(self):
+        archive_path = self._checksum_archive(
+            [("./validation/unused-file.txt", b"corrupted contents")],
+            (
+                f"{hashlib.sha256(b'original contents').hexdigest()}  "
+                "./validation/unused-file.txt\n"
+            ).encode(),
+        )
+        with tarfile.open(archive_path) as archive:
+            with self.assertRaisesRegex(runtime.SuiteError, "SHA-256 mismatch"):
+                runtime.validate_artifact_archive(archive)
+
+    def test_artifact_validation_rejects_checksum_manifest_and_path_errors(self):
+        cases = (
+            (
+                [("./validation/file.txt", b"file")],
+                b"",
+                "coverage mismatch",
+            ),
+            (
+                [("./validation/file.txt", b"file")],
+                (
+                    f"{hashlib.sha256(b'file').hexdigest()}  "
+                    "./validation/file.txt\n"
+                    f"{'0' * 64}  ./unlisted.txt\n"
+                ).encode(),
+                "coverage mismatch",
+            ),
+            (
+                [("./validation/file.txt", b"file")],
+                (
+                    f"{hashlib.sha256(b'file').hexdigest()}  "
+                    "./validation/file.txt\n"
+                    f"{hashlib.sha256(b'file').hexdigest()}  "
+                    "./validation/file.txt\n"
+                ).encode(),
+                "duplicate SHA256SUMS path",
+            ),
+            (
+                [
+                    ("./validation/duplicate.txt", b"one"),
+                    ("./validation/duplicate.txt", b"two"),
+                ],
+                b"",
+                "duplicate artifact archive path",
+            ),
+            (
+                [("../escape.txt", b"unsafe")],
+                b"",
+                "unsafe archive path",
+            ),
+        )
+        for index, (members, manifest_data, expected_error) in enumerate(cases):
+            archive_path = self.base / f"invalid-artifact-{index}.tar"
+            if manifest_data is None:
+                manifest_data = b""
+            with tarfile.open(archive_path, "w") as archive:
+                for path, data in members:
+                    info = tarfile.TarInfo(path)
+                    info.size = len(data)
+                    archive.addfile(info, io.BytesIO(data))
+                info = tarfile.TarInfo("./SHA256SUMS")
+                info.size = len(manifest_data)
+                archive.addfile(info, io.BytesIO(manifest_data))
+            with tarfile.open(archive_path) as archive:
+                with self.subTest(expected_error=expected_error), self.assertRaisesRegex(
+                    runtime.SuiteError, expected_error
+                ):
+                    runtime.validate_artifact_archive(archive)
 
     def test_concurrent_runs_get_unique_non_reused_directories(self):
         root = self.base / "runs"
