@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -115,7 +116,95 @@ fi
                 content = workflow.read_text(encoding="utf-8")
                 self.assertIn("scripts/configure-busybox.sh", content)
                 self.assertNotIn("oldconfig </dev/null", content)
+                self.assertIn("KIT_BUSYBOX_SOURCE_DIR", content)
+                self.assertIn("test_busybox_build.py", content)
                 self.assertIn("readelf -l", content)
+                self.assertIn("grep -q 'INTERP'", content)
+
+    @unittest.skipUnless(
+        os.environ.get("KIT_BUSYBOX_SOURCE_DIR"),
+        "requires extracted BusyBox source and its Kconfig conf tool",
+    )
+    def test_actual_busybox_kconfig_sync_resolves_tls_policy_silently(self):
+        source = Path(os.environ["KIT_BUSYBOX_SOURCE_DIR"])
+        config_in = source / "networking/Config.in"
+        kconfig_makefile = source / "scripts/kconfig/Makefile"
+        conf = source / "scripts/kconfig/conf"
+
+        self.assertTrue(config_in.is_file())
+        self.assertTrue(conf.is_file() and os.access(conf, os.X_OK))
+        make_rules = kconfig_makefile.read_text(encoding="utf-8").splitlines()
+        silent_index = make_rules.index("silentoldconfig: $(obj)/conf")
+        self.assertIn("$< -s Config.in", make_rules[silent_index + 1])
+
+        def symbol_block(symbol):
+            lines = config_in.read_text(encoding="utf-8").splitlines()
+            start = next(
+                index
+                for index, line in enumerate(lines)
+                if line.strip() == f"config {symbol}"
+            )
+            end = next(
+                (
+                    index
+                    for index in range(start + 1, len(lines))
+                    if re.match(r"^\s*config\s+", lines[index])
+                ),
+                len(lines),
+            )
+            return "\n".join(lines[start:end])
+
+        selectors = set()
+        for path in source.rglob("*"):
+            if not path.is_file() or not (
+                path.name == "Config.in" or path.suffix == ".in"
+            ):
+                continue
+            current_symbol = None
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                match = re.match(r"^\s*config\s+([A-Za-z0-9_]+)", line)
+                if match:
+                    current_symbol = match.group(1)
+                elif re.match(r"^\s*select\s+TLS(?:\s|$)", line):
+                    selectors.add((path.relative_to(source).as_posix(), current_symbol))
+
+        self.assertEqual(
+            selectors,
+            {
+                ("networking/Config.in", "SSL_CLIENT"),
+                ("networking/Config.in", "FEATURE_WGET_HTTPS"),
+            },
+        )
+        self.assertIn("default y", symbol_block("SSL_CLIENT"))
+        self.assertIn("select TLS", symbol_block("SSL_CLIENT"))
+        self.assertIn("default y", symbol_block("FEATURE_WGET_HTTPS"))
+        self.assertIn("select TLS", symbol_block("FEATURE_WGET_HTTPS"))
+        self.assertIn("default n", symbol_block("TLS"))
+
+        config = source / ".config"
+        config.write_text(CONFIG.read_text(encoding="utf-8"), encoding="utf-8")
+        result = subprocess.run(
+            [str(conf), "-s", "Config.in"],
+            cwd=source,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotRegex(result.stdout, r"\[[^\]\r\n]*/[^\]\r\n]*\]")
+
+        resolved_config = config.read_text(encoding="utf-8")
+        self.assertIn("CONFIG_STATIC=y\n", resolved_config)
+        for symbol in (
+            "CONFIG_SSL_CLIENT",
+            "CONFIG_TLS",
+            "CONFIG_FEATURE_WGET_HTTPS",
+            "CONFIG_FEATURE_WGET_OPENSSL",
+        ):
+            self.assertNotRegex(resolved_config, rf"(?m)^{symbol}=(y|m)$")
 
 
 if __name__ == "__main__":

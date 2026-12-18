@@ -97,6 +97,13 @@ jobs:
             --exclude=.git -cf - -C "$RUNNER_TEMP/busybox" . \
             | gzip -n > "$RUNNER_TEMP/busybox-patched-source.tar.gz"
 
+      - name: Verify actual BusyBox Kconfig resolution
+        env:
+          KIT_BUSYBOX_SOURCE_DIR: ${{ runner.temp }}/busybox
+        run: |
+          python3 -m unittest discover \
+            -s tests -p 'test_busybox_build.py' -v
+
       - name: Build statically linked BusyBox without HTTPS
         run: |
           make -C "$RUNNER_TEMP/busybox" -j2
