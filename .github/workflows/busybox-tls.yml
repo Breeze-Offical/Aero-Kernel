@@ -7,6 +7,8 @@ on:
       - ".github/workflows/busybox-tls.yml"
       - "busybox/**"
       - "configs/busybox-1.37.0.config"
+      - "scripts/configure-busybox.sh"
+      - "tests/test_busybox_build.py"
       - "tests/https/test_busybox_https_policy.py"
   pull_request:
     branches: [main]
@@ -14,6 +16,8 @@ on:
       - ".github/workflows/busybox-tls.yml"
       - "busybox/**"
       - "configs/busybox-1.37.0.config"
+      - "scripts/configure-busybox.sh"
+      - "tests/test_busybox_build.py"
       - "tests/https/test_busybox_https_policy.py"
   workflow_dispatch:
 
@@ -39,15 +43,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
+            binutils \
             bzip2 \
             libc6-dev \
             patch \
             python3
 
+      - name: Test BusyBox build configuration
+        run: |
+          python3 -m unittest discover -s tests -p 'test_busybox_build.py' -v
+
       - name: Record build dependency versions
         run: |
           dpkg-query -W -f='${binary:Package}=${Version}\n' \
-            build-essential bzip2 libc6-dev patch python3 \
+            build-essential binutils bzip2 libc6-dev patch python3 \
             | LC_ALL=C sort > "$RUNNER_TEMP/busybox-build-dependencies.txt"
           {
             gcc --version | head -n 1
@@ -81,10 +90,9 @@ jobs:
         run: |
           patch --directory="$RUNNER_TEMP/busybox" -p1 \
             < busybox/patches/0001-tls-use-bounded-key-block-and-safe-wget-timeout.patch
-          cp "configs/busybox-${BUSYBOX_VERSION}.config" \
-            "$RUNNER_TEMP/busybox/.config"
-          cd "$RUNNER_TEMP/busybox"
-          make oldconfig </dev/null
+          scripts/configure-busybox.sh \
+            "$RUNNER_TEMP/busybox" \
+            "configs/busybox-${BUSYBOX_VERSION}.config"
           tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
             --exclude=.git -cf - -C "$RUNNER_TEMP/busybox" . \
             | gzip -n > "$RUNNER_TEMP/busybox-patched-source.tar.gz"
@@ -93,9 +101,12 @@ jobs:
         run: |
           make -C "$RUNNER_TEMP/busybox" -j2
           test -x "$RUNNER_TEMP/busybox/busybox"
-          grep -q '^CONFIG_STATIC=y$' "$RUNNER_TEMP/busybox/.config"
-          grep -q '^# CONFIG_TLS is not set$' "$RUNNER_TEMP/busybox/.config"
-          grep -q '^# CONFIG_FEATURE_WGET_HTTPS is not set$' "$RUNNER_TEMP/busybox/.config"
+          command -v readelf >/dev/null
+          program_headers="$(readelf -l "$RUNNER_TEMP/busybox/busybox")"
+          if grep -q 'INTERP' <<< "$program_headers"; then
+            echo "ERROR: BusyBox has a dynamic ELF interpreter" >&2
+            exit 1
+          fi
 
       - name: Run HTTP and fail-closed HTTPS regression tests
         run: |

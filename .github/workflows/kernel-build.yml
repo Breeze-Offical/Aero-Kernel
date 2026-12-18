@@ -31,6 +31,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
+            binutils \
             bc \
             bison \
             flex \
@@ -141,16 +142,20 @@ jobs:
             --strip-components=1 -C "$RUNNER_TEMP/busybox"
           patch --directory="$RUNNER_TEMP/busybox" -p1 \
             < busybox/patches/0001-tls-use-bounded-key-block-and-safe-wget-timeout.patch
-          cp "configs/busybox-${BUSYBOX_VERSION}.config" \
-            "$RUNNER_TEMP/busybox/.config"
-          make -C "$RUNNER_TEMP/busybox" oldconfig </dev/null
-          grep -q '^# CONFIG_TLS is not set$' "$RUNNER_TEMP/busybox/.config"
-          grep -q '^# CONFIG_FEATURE_WGET_HTTPS is not set$' "$RUNNER_TEMP/busybox/.config"
+          scripts/configure-busybox.sh \
+            "$RUNNER_TEMP/busybox" \
+            "configs/busybox-${BUSYBOX_VERSION}.config"
           tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
             --exclude=.git -cf - -C "$RUNNER_TEMP/busybox" . \
             | gzip -n > "$RUNNER_TEMP/busybox-patched-source.tar.gz"
           make -C "$RUNNER_TEMP/busybox" -j"$(nproc)"
           test -x "$RUNNER_TEMP/busybox/busybox"
+          command -v readelf >/dev/null
+          program_headers="$(readelf -l "$RUNNER_TEMP/busybox/busybox")"
+          if grep -q 'INTERP' <<< "$program_headers"; then
+            echo "ERROR: BusyBox has a dynamic ELF interpreter" >&2
+            exit 1
+          fi
 
       - name: Build initramfs
         run: |
@@ -220,7 +225,7 @@ jobs:
             "$ARTIFACT_DIR/validation/grub-embedded.cfg"
 
           BUILD_PACKAGES=(
-            build-essential bc bison flex libelf-dev libssl-dev dwarves zstd kmod
+            build-essential binutils bc bison flex libelf-dev libssl-dev dwarves zstd kmod
             bzip2 curl cpio dosfstools btrfs-progs xfsprogs f2fs-tools gzip
             grub-common grub-efi-amd64-bin grub-pc-bin mtools openbox patch
             python3 ovmf qemu-utils qemu-system-gui qemu-system-x86 xvfb xdotool xorriso
