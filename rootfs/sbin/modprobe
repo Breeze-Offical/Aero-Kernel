@@ -1,0 +1,106 @@
+#!/bin/sh
+set -eu
+
+BUSYBOX_BIN="${KIT_MODPROBE_BUSYBOX:-/bin/busybox}"
+module=
+for argument do
+    case "$argument" in
+        -q|-v|-s|-b)
+            ;;
+        -*)
+            exec "$BUSYBOX_BIN" modprobe "$@"
+            ;;
+        *=*)
+            [ -n "$module" ] || exec "$BUSYBOX_BIN" modprobe "$@"
+            ;;
+        *[!A-Za-z0-9_.:+-]*)
+            exec "$BUSYBOX_BIN" modprobe "$@"
+            ;;
+        *)
+            if [ -n "$module" ]; then
+                exec "$BUSYBOX_BIN" modprobe "$@"
+            fi
+            module="$argument"
+            ;;
+    esac
+done
+
+if [ -z "$module" ]; then
+    exec "$BUSYBOX_BIN" modprobe "$@"
+fi
+
+# Avoid recursive softdep cycles and bound the depth for malformed metadata.
+softdep_chain="${KIT_MODPROBE_SOFTDEP_CHAIN:-|}"
+case "$softdep_chain" in
+    *"|$module|"*)
+        exec "$BUSYBOX_BIN" modprobe "$@"
+        ;;
+esac
+softdep_depth="${KIT_MODPROBE_SOFTDEP_DEPTH:-0}"
+case "$softdep_depth" in
+    ''|*[!0-9]*)
+        echo "modprobe: invalid softdep recursion depth" >&2
+        exit 1
+        ;;
+esac
+if [ "${#softdep_depth}" -gt 2 ] || [ "$softdep_depth" -ge 32 ]; then
+    echo "modprobe: softdep recursion limit exceeded" >&2
+    exit 1
+fi
+KIT_MODPROBE_SOFTDEP_CHAIN="${softdep_chain}${module}|"
+KIT_MODPROBE_SOFTDEP_DEPTH=$((softdep_depth + 1))
+export KIT_MODPROBE_SOFTDEP_CHAIN
+export KIT_MODPROBE_SOFTDEP_DEPTH
+
+modules_dir="${KIT_MODPROBE_MODULES_DIR:-/lib/modules/$(uname -r)}"
+softdep_file="$modules_dir/modules.softdep"
+if [ ! -e "$softdep_file" ]; then
+    exec "$BUSYBOX_BIN" modprobe "$@"
+fi
+if [ ! -r "$softdep_file" ]; then
+    echo "modprobe: cannot read softdep metadata: $softdep_file" >&2
+    exit 1
+fi
+
+softdeps_for() {
+    phase="$1"
+    awk -v module="$module" -v wanted="$phase" '
+        $1 == "softdep" && $2 == module {
+            section = "pre" # Untagged legacy entries are pre dependencies.
+            for (i = 3; i <= NF; i++) {
+                if ($i == "pre:") {
+                    section = "pre"
+                    continue
+                }
+                if ($i == "post:") {
+                    section = "post"
+                    continue
+                }
+                if (section == wanted)
+                    print $i
+            }
+        }
+    ' "$softdep_file"
+}
+
+load_softdeps() {
+    dependencies="$1"
+    while IFS= read -r dependency; do
+        [ -n "$dependency" ] || continue
+        case "$dependency" in
+            *[!A-Za-z0-9_.:+-]*)
+                echo "modprobe: invalid softdep module name: $dependency" >&2
+                return 1
+                ;;
+        esac
+        "$0" "$dependency"
+    done <<EOF
+$dependencies
+EOF
+}
+
+pre_modules="$(softdeps_for pre)"
+post_modules="$(softdeps_for post)"
+load_softdeps "$pre_modules"
+"$BUSYBOX_BIN" modprobe "$@"
+load_softdeps "$post_modules"

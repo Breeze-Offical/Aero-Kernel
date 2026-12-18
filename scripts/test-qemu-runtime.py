@@ -425,6 +425,9 @@ def stage_modules(
 
     metadata_files = {
         "modules.dep": ("\n".join(dep_lines) + "\n").encode("utf-8"),
+        "modules.builtin": member_data(
+            archive, f"./{prefix}modules.builtin", manifest
+        ),
         **{
             name: member_data(archive, f"./{prefix}{name}", manifest)
             for name in ("modules.alias", "modules.softdep")

@@ -78,7 +78,11 @@ inventories firmware requests from built-in drivers and loadable modules, record
 missing staged files, and makes no legal or distribution classification.
 The artifact also records the CI package versions in `build-dependencies.txt`.
 Module validation checks each `modules.dep` module and dependency path against the
-staged tree; synthetic-tree regression tests run in CI.
+staged tree; synthetic-tree regression tests run in CI. The initramfs wraps BusyBox
+`modprobe` to honor recursive `modules.softdep` pre/post entries for individual
+module requests. The QEMU runtime harness stages `modules.builtin` alongside module
+metadata so built-in providers such as SHA-256 are recognized during dependency
+loading.
 
 The QEMU runtime suite uses disposable disks and writes uniquely named run directories,
 logs and summaries under `~/KiT-Testing/kernel/qemu-runtime-suite` by default. Set

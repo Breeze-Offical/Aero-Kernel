@@ -80,6 +80,19 @@ class RootfsStagingTests(unittest.TestCase):
         self.assertTrue((destination / "bin" / "sh").is_symlink())
         self.assertEqual((destination / "bin" / "sh").readlink(), Path("busybox"))
 
+    def test_stages_executable_modprobe_wrapper(self):
+        wrapper = self.source / "sbin" / "modprobe"
+        wrapper.parent.mkdir()
+        wrapper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        wrapper.chmod(0o755)
+        destination = self.base / "staged"
+
+        stage_rootfs(self.source, destination)
+
+        staged_wrapper = destination / "sbin" / "modprobe"
+        self.assertEqual(staged_wrapper.read_text(), "#!/bin/sh\nexit 0\n")
+        self.assertTrue(staged_wrapper.stat().st_mode & 0o111)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -236,13 +236,19 @@ test_module_dependencies() {
     modules_file="${KIT_QEMU_PROC_MODULES_FILE:-/proc/modules}"
     softdep_file="${KIT_QEMU_MODULES_SOFTDEP_FILE:-/lib/modules/$(uname -r)/modules.softdep}"
     alias_file="${KIT_QEMU_MODULES_ALIAS_FILE:-/lib/modules/$(uname -r)/modules.alias}"
-    modprobe_bin="${KIT_QEMU_MODPROBE_BIN:-modprobe}"
+    builtin_file="${KIT_QEMU_MODULES_BUILTIN_FILE:-/lib/modules/$(uname -r)/modules.builtin}"
+    modprobe_bin="${KIT_QEMU_MODPROBE_BIN:-/sbin/modprobe}"
     rmmod_bin="${KIT_QEMU_RMMOD_BIN:-rmmod}"
     btrfs_modules="btrfs xor zstd_compress raid6_pq blake2b_generic xxhash_generic crc32c_cryptoapi"
 
     [ -r "$modules_file" ] || { echo "Could not read loaded module list: $modules_file"; return 1; }
     [ -r "$softdep_file" ] || { echo "Btrfs softdep metadata is missing: $softdep_file"; return 1; }
     [ -r "$alias_file" ] || { echo "Module alias metadata is missing: $alias_file"; return 1; }
+    [ -r "$builtin_file" ] || { echo "Built-in module metadata is missing: $builtin_file"; return 1; }
+    grep -Eq '(^|/)sha256\.ko$' "$builtin_file" || {
+        echo "The SHA-256 Btrfs softdep is not present as a built-in module"
+        return 1
+    }
     for dependency in blake2b-256 sha256 xxhash64 crc32c; do
         grep -Eq "^softdep[[:space:]]+btrfs[[:space:]]+pre:.*([[:space:]]|^)$dependency([[:space:]]|$)" \
             "$softdep_file" || {
@@ -281,7 +287,7 @@ test_module_dependencies() {
             return 1
         }
     done
-    echo "btrfs and its modules.dep/modules.softdep dependencies loaded from an unloaded state"
+    echo "btrfs hard and soft dependencies loaded from an unloaded state"
 
     for module in btrfs raid6_pq zstd_compress xor crc32c_cryptoapi blake2b_generic xxhash_generic; do
         "$rmmod_bin" "$module" || { echo "Could not unload $module"; return 1; }

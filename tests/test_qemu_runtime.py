@@ -108,6 +108,7 @@ class QemuRuntimeSafetyTests(unittest.TestCase):
             }
             files["modules/release/modules.alias"] = b""
             files["modules/release/modules.softdep"] = b""
+            files["modules/release/modules.builtin"] = b"kernel/crypto/sha256.ko\n"
             for path, data in (*files.items(), *extra_members):
                 info = tarfile.TarInfo(f"./{path}")
                 info.size = len(data)
@@ -213,6 +214,10 @@ class QemuRuntimeSafetyTests(unittest.TestCase):
         self.assertEqual(count, 9)
         self.assertTrue(
             (rootfs / "lib/modules/release/kernel/test/virtio_blk.ko").is_file()
+        )
+        self.assertEqual(
+            (rootfs / "lib/modules/release/modules.builtin").read_text(),
+            "kernel/crypto/sha256.ko\n",
         )
 
     def test_newc_validator_accepts_safe_rootfs_links(self):
@@ -481,6 +486,8 @@ esac
             "alias crc32c crc32c_cryptoapi\n",
             encoding="utf-8",
         )
+        builtin_file = test_dir / "modules.builtin"
+        builtin_file.write_text("kernel/crypto/sha256.ko\n", encoding="utf-8")
         modules_file = test_dir / "modules"
         btrfs_modules = (
             "btrfs",
@@ -534,6 +541,7 @@ awk -v module="$1" '$1 != module' "$KIT_QEMU_PROC_MODULES_FILE" > "$KIT_QEMU_PRO
                 "KIT_QEMU_PROC_MODULES_FILE": str(modules_file),
                 "KIT_QEMU_MODULES_SOFTDEP_FILE": str(softdep_file),
                 "KIT_QEMU_MODULES_ALIAS_FILE": str(alias_file),
+                "KIT_QEMU_MODULES_BUILTIN_FILE": str(builtin_file),
                 "KIT_QEMU_MODPROBE_BIN": str(fake_modprobe),
                 "KIT_QEMU_RMMOD_BIN": str(fake_rmmod),
                 "KIT_QEMU_MODPROBE_LOG": str(calls),
@@ -587,6 +595,8 @@ awk -v module="$1" '$1 != module' "$KIT_QEMU_PROC_MODULES_FILE" > "$KIT_QEMU_PRO
                 softdep_file.write_text(softdep_data, encoding="utf-8")
                 alias_file = test_dir / "modules.alias"
                 alias_file.write_text(alias_data, encoding="utf-8")
+                builtin_file = test_dir / "modules.builtin"
+                builtin_file.write_text("kernel/crypto/sha256.ko\n", encoding="utf-8")
                 modules_file = test_dir / "modules"
                 modules_file.write_text("", encoding="utf-8")
                 calls = test_dir / "modprobe-calls"
@@ -607,6 +617,7 @@ awk -v module="$1" '$1 != module' "$KIT_QEMU_PROC_MODULES_FILE" > "$KIT_QEMU_PRO
                         "KIT_QEMU_PROC_MODULES_FILE": str(modules_file),
                         "KIT_QEMU_MODULES_SOFTDEP_FILE": str(softdep_file),
                         "KIT_QEMU_MODULES_ALIAS_FILE": str(alias_file),
+                        "KIT_QEMU_MODULES_BUILTIN_FILE": str(builtin_file),
                         "KIT_QEMU_MODPROBE_BIN": str(fake_modprobe),
                         "KIT_QEMU_RMMOD_BIN": str(fake_rmmod),
                         "KIT_QEMU_MODPROBE_LOG": str(calls),
@@ -630,6 +641,179 @@ awk -v module="$1" '$1 != module' "$KIT_QEMU_PROC_MODULES_FILE" > "$KIT_QEMU_PRO
                 self.assertIn(expected_error, result.stdout)
                 self.assertFalse(calls.exists())
                 self.assertEqual(modules_file.read_text(), "")
+
+    def test_initramfs_modprobe_loads_softdeps_before_and_after_requested_module(self):
+        test_dir = self.base / "modprobe-wrapper"
+        modules_dir = test_dir / "modules"
+        modules_dir.mkdir(parents=True)
+        (modules_dir / "modules.softdep").write_text(
+            "softdep btrfs pre: blake2b-256 sha256\n"
+            "softdep btrfs pre: xxhash64 crc32c post: btrfs_post\n",
+            encoding="utf-8",
+        )
+        fake_busybox = test_dir / "busybox"
+        fake_busybox.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$KIT_MODPROBE_CALL_LOG"\n',
+            encoding="utf-8",
+        )
+        fake_busybox.chmod(0o755)
+        calls = test_dir / "calls"
+        environment = dict(os.environ)
+        environment.update(
+            {
+                "KIT_MODPROBE_BUSYBOX": str(fake_busybox),
+                "KIT_MODPROBE_MODULES_DIR": str(modules_dir),
+                "KIT_MODPROBE_CALL_LOG": str(calls),
+            }
+        )
+
+        result = subprocess.run(
+            ["sh", str(ROOT / "rootfs/sbin/modprobe"), "-q", "btrfs"],
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            calls.read_text(encoding="utf-8").splitlines(),
+            [
+                "modprobe blake2b-256",
+                "modprobe sha256",
+                "modprobe xxhash64",
+                "modprobe crc32c",
+                "modprobe -q btrfs",
+                "modprobe btrfs_post",
+            ],
+        )
+
+    def test_initramfs_modprobe_rejects_malformed_softdep_names(self):
+        test_dir = self.base / "modprobe-invalid-softdep"
+        modules_dir = test_dir / "modules"
+        modules_dir.mkdir(parents=True)
+        (modules_dir / "modules.softdep").write_text(
+            "softdep btrfs pre: ../outside\n",
+            encoding="utf-8",
+        )
+        fake_busybox = test_dir / "busybox"
+        fake_busybox.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$KIT_MODPROBE_CALL_LOG"\n',
+            encoding="utf-8",
+        )
+        fake_busybox.chmod(0o755)
+        calls = test_dir / "calls"
+        environment = dict(os.environ)
+        environment.update(
+            {
+                "KIT_MODPROBE_BUSYBOX": str(fake_busybox),
+                "KIT_MODPROBE_MODULES_DIR": str(modules_dir),
+                "KIT_MODPROBE_CALL_LOG": str(calls),
+            }
+        )
+
+        result = subprocess.run(
+            ["sh", str(ROOT / "rootfs/sbin/modprobe"), "btrfs"],
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid softdep module name", result.stderr)
+        self.assertFalse(calls.exists())
+
+    def test_initramfs_modprobe_accepts_legacy_and_colon_softdep_names(self):
+        test_dir = self.base / "modprobe-compatible-softdeps"
+        modules_dir = test_dir / "modules"
+        modules_dir.mkdir(parents=True)
+        (modules_dir / "modules.softdep").write_text(
+            "softdep cifs gcm\n"
+            "softdep intel_lpss pre: platform:idma64\n",
+            encoding="utf-8",
+        )
+        fake_busybox = test_dir / "busybox"
+        fake_busybox.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$KIT_MODPROBE_CALL_LOG"\n',
+            encoding="utf-8",
+        )
+        fake_busybox.chmod(0o755)
+        calls = test_dir / "calls"
+        environment = dict(os.environ)
+        environment.update(
+            {
+                "KIT_MODPROBE_BUSYBOX": str(fake_busybox),
+                "KIT_MODPROBE_MODULES_DIR": str(modules_dir),
+                "KIT_MODPROBE_CALL_LOG": str(calls),
+            }
+        )
+
+        for module in ("cifs", "intel_lpss"):
+            result = subprocess.run(
+                ["sh", str(ROOT / "rootfs/sbin/modprobe"), module],
+                capture_output=True,
+                text=True,
+                env=environment,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        self.assertEqual(
+            calls.read_text(encoding="utf-8").splitlines(),
+            [
+                "modprobe gcm",
+                "modprobe cifs",
+                "modprobe platform:idma64",
+                "modprobe intel_lpss",
+            ],
+        )
+
+    def test_initramfs_modprobe_recurses_and_stops_softdep_cycles(self):
+        test_dir = self.base / "modprobe-recursive-softdeps"
+        modules_dir = test_dir / "modules"
+        modules_dir.mkdir(parents=True)
+        (modules_dir / "modules.softdep").write_text(
+            "softdep btrfs pre: blake2b-256\n"
+            "softdep blake2b-256 pre: sha256\n"
+            "softdep sha256 pre: blake2b-256\n",
+            encoding="utf-8",
+        )
+        fake_busybox = test_dir / "busybox"
+        fake_busybox.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$KIT_MODPROBE_CALL_LOG"\n',
+            encoding="utf-8",
+        )
+        fake_busybox.chmod(0o755)
+        calls = test_dir / "calls"
+        environment = dict(os.environ)
+        environment.update(
+            {
+                "KIT_MODPROBE_BUSYBOX": str(fake_busybox),
+                "KIT_MODPROBE_MODULES_DIR": str(modules_dir),
+                "KIT_MODPROBE_CALL_LOG": str(calls),
+            }
+        )
+
+        result = subprocess.run(
+            ["sh", str(ROOT / "rootfs/sbin/modprobe"), "btrfs"],
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=False,
+            timeout=3,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            calls.read_text(encoding="utf-8").splitlines(),
+            [
+                "modprobe blake2b-256",
+                "modprobe sha256",
+                "modprobe blake2b-256",
+                "modprobe btrfs",
+            ],
+        )
 
     def test_artifact_validation_checks_checksum_of_unread_members(self):
         archive_path = self._checksum_archive(
